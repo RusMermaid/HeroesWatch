@@ -19,17 +19,17 @@ public static partial class EditorialCatalog
                 new("Forge’s riflemen are easier to appreciate with something to shoot at. In ",
                     new("Grunt & Foot Soldier", "https://www.youtube.com/watch?v=f2ynoEuoWD0"),
                     ", the team’s January 2025 preview, Forge’s level-one Grunt and its upgrade appeared one at a time on a round plinth. Forge Battle, posted on 22 November, is a 28-second excerpt from the showcase. A stack of Foot Soldiers fires across the field and the combat log counts the Gnoll Marauders they bring down."),
-                new("The footage is marked alpha, and the ",
-                    new("team’s gameplay FAQ", "https://www.reddit.com/r/heroes3/comments/1y2333f/homm_3_day_of_reckoning_gameplay_showcase/"),
-                    " mentions parts of the interface that are missing or don’t quite line up. Forge has come a long way since that little plinth. I can’t wait to field my own stack of Foot Soldiers.")
+                new("The footage in the ",
+                    new("team’s showcase announcement", "https://www.celestialheavens.com/forum/topic/17431?p=396558#p396558"),
+                    " is marked alpha. In their gameplay FAQ, the developers say parts of the interface are missing or don’t quite line up. Forge has come a long way since that little plinth. I can’t wait to field my own stack of Foot Soldiers.")
             ],
             SourceLabel: "Day of Reckoning team on YouTube",
             SourceUrl: "https://www.youtube.com/@homm3dor",
             Videos:
             [
-                new("eWg-Seertzc", "HoMM 3: Day of Reckoning - Gameplay Showcase"),
+                new("eWg-Seertzc", "HoMM 3: Day of Reckoning - Gameplay Showcase", Duration: "9:38"),
                 new("7ShiZQzdN3g", "Forge Battle - Heroes of Might and Magic 3: Day of Reckoning",
-                    Poster: "/images/hwwoam-forge-battle.webp", IsShort: true)
+                    Poster: "/images/hwwoam-forge-battle.webp", IsShort: true, Duration: "0:28")
             ])
     ];
 }

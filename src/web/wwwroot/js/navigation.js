@@ -128,26 +128,72 @@ function initializeCarousel(carousel) {
 }
 
 for (const launch of document.querySelectorAll(".video-viewport .video-launch[data-video-id]")) {
-    launch.addEventListener("click", (event) => {
-        const id = launch.dataset.videoId;
-        if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey ||
-            event.metaKey || event.shiftKey || !/^[A-Za-z0-9_-]{11}$/.test(id)) {
-            return;
+    const id = launch.dataset.videoId;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+        continue;
+    }
+
+    const viewport = launch.closest(".video-viewport");
+    const figure = viewport.closest("figure");
+    const fullscreen = figure?.querySelector("[data-video-fullscreen]");
+    const status = figure?.querySelector("[data-video-status]");
+    const title = launch.dataset.videoTitle || "YouTube video";
+    let player;
+
+    function openPlayer() {
+        if (player) {
+            return player;
         }
 
-        event.preventDefault();
-        const restoreFocus = document.activeElement === launch;
-        const player = document.createElement("iframe");
+        player = document.createElement("iframe");
         player.className = "web-player";
-        player.title = launch.dataset.videoTitle || "YouTube video";
+        player.title = title;
         player.referrerPolicy = "strict-origin-when-cross-origin";
         player.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
         player.allowFullscreen = true;
         player.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1`;
         launch.replaceWith(player);
 
+        if (fullscreen) {
+            fullscreen.textContent = "Full screen";
+            fullscreen.setAttribute("aria-label", `Full screen for ${title}`);
+        }
+        return player;
+    }
+
+    launch.addEventListener("click", (event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.altKey ||
+            event.ctrlKey || event.metaKey || event.shiftKey) {
+            return;
+        }
+
+        event.preventDefault();
+        const restoreFocus = document.activeElement === launch;
+        const player = openPlayer();
         if (restoreFocus) {
             player.focus({ preventScroll: true });
         }
     });
+
+    if (fullscreen && document.fullscreenEnabled && typeof viewport.requestFullscreen === "function") {
+        fullscreen.setAttribute("aria-label", `Play full screen (${title})`);
+        fullscreen.hidden = false;
+        fullscreen.addEventListener("click", async () => {
+            if (status) {
+                status.hidden = true;
+                status.textContent = "";
+            }
+            try {
+                const request = viewport.requestFullscreen();
+                openPlayer();
+                await request;
+            } catch {
+                if (status) {
+                    status.hidden = false;
+                    status.textContent = "Full screen is unavailable. The video is open on this page.";
+                }
+            }
+            openPlayer().focus({ preventScroll: true });
+        });
+    }
 }

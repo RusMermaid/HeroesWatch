@@ -51,7 +51,7 @@ VIDEOS = {
     "7ShiZQzdN3g": "https://www.youtube.com/shorts/7ShiZQzdN3g",
 }
 COMPARISON_VIDEO = "https://www.youtube.com/watch?v=f2ynoEuoWD0"
-TEAM_FAQ = "https://www.reddit.com/r/heroes3/comments/1y2333f/homm_3_day_of_reckoning_gameplay_showcase/"
+SHOWCASE_ANNOUNCEMENT = "https://www.celestialheavens.com/forum/topic/17431?p=396558#p396558"
 
 
 def expect(actual, expected, location):
@@ -193,9 +193,13 @@ def check_navigation(base_url):
     article = visit(ARTICLE)
     expect([el.attrs["datetime"] for el in article.select("time", inside="#main-content")],
            ["2026-11-29"], "opening article publication date")
-    body_links = article.hrefs(".editorial-body")
-    expect(COMPARISON_VIDEO in body_links, True, "earlier footage linked from the article")
-    expect(TEAM_FAQ in body_links, True, "team FAQ linked from the article")
+    article_links = article.hrefs(".editorial-feature")
+    expect(COMPARISON_VIDEO in article_links, True, "earlier footage linked from the article")
+    expect(SHOWCASE_ANNOUNCEMENT in article_links, True, "official announcement linked from the article")
+    body = " ".join(el.text for el in article.select(".editorial-body"))
+    expect("gameplay faq" in body.casefold(), True, "team gameplay FAQ credited in the article")
+    expect(any("reddit.com/" in (href or "") for href in article_links), False,
+           "FAQ credit is plain text")
     launch_links = {el.attrs["data-video-id"]: el.attrs["href"]
                     for el in article.select(".video-launch", inside=".editorial-feature")}
     expect(launch_links, VIDEOS, "video launch links and IDs")
@@ -205,6 +209,11 @@ def check_navigation(base_url):
     expect(len(article.select("iframe", inside=".editorial-feature")), 0, "load players on demand")
     expect(len(article.select(".editorial-video--short", inside=".editorial-feature")), 1,
            "one portrait video")
+    fullscreen_controls = [el for el in article.select("button", inside=".editorial-video")
+                           if "data-video-fullscreen" in el.attrs]
+    expect(len(fullscreen_controls), 2, "one fullscreen button for each video")
+    expect(all("hidden" in el.attrs for el in fullscreen_controls), True,
+           "fullscreen buttons wait for browser enhancement")
 
 
 def listening_url(server, log):

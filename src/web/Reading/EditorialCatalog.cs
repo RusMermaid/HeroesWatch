@@ -1,6 +1,7 @@
 namespace HeroesWatch.Web.Reading;
 
-public sealed record EditorialVideo(string Id, string Title, string? Poster = null, bool IsShort = false);
+public sealed record EditorialVideo(string Id, string Title, string? Poster = null, bool IsShort = false,
+    string? Duration = null);
 
 public sealed record EditorialLink(string Label, string Url);
 

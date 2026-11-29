@@ -6,12 +6,13 @@
         ? $"https://www.youtube.com/shorts/{Uri.EscapeDataString(video.Id)}"
         : $"https://www.youtube.com/watch?v={Uri.EscapeDataString(video.Id)}";
     var mediaClass = video.IsShort ? "editorial-media editorial-video editorial-video--short" : "editorial-media editorial-video";
+    var playLabel = video.Duration is null ? $"Play {video.Title}" : $"Play {video.Title} ({video.Duration})";
 }
 
 <figure class="@mediaClass">
     <div class="video-viewport">
         <a class="video-launch" href="@watchUrl" data-video-id="@video.Id" data-video-title="@video.Title"
-           aria-label="Play @video.Title">
+           aria-label="@playLabel">
             @if (!string.IsNullOrWhiteSpace(Model.Poster))
             {
                 <img class="editorial-image" src="@Url.Content("~" + Model.Poster)" alt="@Model.Alt"
@@ -19,10 +20,18 @@
                      loading="@(Model.Lead ? null : "lazy")" fetchpriority="@(Model.Lead ? "high" : null)" decoding="async">
             }
             <span class="video-play" aria-hidden="true">▶</span>
+            @if (video.Duration is not null)
+            {
+                <span class="video-duration" aria-hidden="true">@video.Duration</span>
+            }
         </a>
     </div>
     <figcaption class="video-caption">
         <span class="video-title">@video.Title</span>
-        <a class="video-external" href="@watchUrl" aria-label="Watch on YouTube (@video.Title)">Watch on YouTube</a>
+        <span class="video-actions">
+            <button type="button" class="video-fullscreen" data-video-fullscreen hidden>Play full screen</button>
+            <a class="video-external" href="@watchUrl" aria-label="Watch on YouTube (@video.Title)">Watch on YouTube</a>
+        </span>
+        <span class="video-status" data-video-status role="status" hidden></span>
     </figcaption>
 </figure>

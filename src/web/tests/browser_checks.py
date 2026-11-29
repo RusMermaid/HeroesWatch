@@ -15,11 +15,12 @@ def open_page(page, url):
 
 
 def click_destination(page, link, destination):
-    with page.expect_navigation(wait_until="domcontentloaded") as navigation:
-        link.click()
-    response = navigation.value
-    assert response is not None and response.ok, f"Could not load {destination}"
-    expect(page).to_have_url(destination)
+    with page.expect_response(
+        lambda response: response.url == destination and response.request.is_navigation_request()
+    ) as navigation:
+        link.click(no_wait_after=True)
+    assert navigation.value.ok, f"Could not load {destination}"
+    page.wait_for_url(destination, wait_until="domcontentloaded")
     expect(page.locator("#main-content h1")).to_be_visible()
 
 
@@ -115,6 +116,7 @@ def check_videos(browser, base_url, use_live_provider):
         expect(iframe).to_have_attribute("title", re.compile(r".+"))
         expect(figure.locator(".video-external")).to_have_attribute("href", watch_url)
         expect(figure.locator(".video-external")).to_be_visible()
+        assert page.evaluate("document.fullscreenElement === null"), "Inline play should remain inline"
 
         if use_live_provider:
             response = request.value.response()
@@ -131,8 +133,49 @@ def check_videos(browser, base_url, use_live_provider):
                 pass
             print(f"YouTube embed {video_id}: {status}.")
 
+    check_video_fullscreen(page, base_url)
     assert not errors, f"Browser script errors: {errors}"
     page.close()
+
+
+def check_video_fullscreen(page, base_url):
+    open_page(page, base_url + ARTICLE)
+    assert page.evaluate("document.fullscreenEnabled"), "Chromium should support native fullscreen"
+
+    for index, (video_id, watch_url) in enumerate(VIDEOS.items()):
+        figure = page.locator(".editorial-feature .editorial-video").nth(index)
+        button = figure.locator("button[data-video-fullscreen]")
+        viewport = figure.locator(".video-viewport")
+        frame = viewport.locator("iframe.web-player")
+        player_url = f"https://www.youtube-nocookie.com/embed/{video_id}"
+
+        expect(button).to_have_accessible_name(re.compile(r"^Play full screen(?: .+)?$"))
+        expect(frame).to_have_count(0)
+        with page.expect_request(lambda request: request.url.startswith(player_url), timeout=12000):
+            button.click()
+        page.wait_for_function(
+            "viewport => document.fullscreenElement === viewport",
+            arg=viewport.element_handle(),
+        )
+        expect(frame).to_have_attribute("src", re.compile(rf"^{re.escape(player_url)}(?:\?|$)"))
+        first_frame = frame.element_handle()
+
+        page.evaluate("document.exitFullscreen()")
+        page.wait_for_function("document.fullscreenElement === null")
+        expect(figure.locator(".video-external")).to_have_attribute("href", watch_url)
+        expect(figure.locator(".video-external")).to_be_visible()
+
+        expect(button).to_have_accessible_name(re.compile(r"^Full screen(?: .+)?$"))
+        button.click()
+        page.wait_for_function(
+            "viewport => document.fullscreenElement === viewport",
+            arg=viewport.element_handle(),
+        )
+        expect(frame).to_have_count(1)
+        same_frame = frame.evaluate("(current, previous) => current === previous", first_frame)
+        assert same_frame, f"{video_id} fullscreen should reuse the active iframe"
+        page.evaluate("document.exitFullscreen()")
+        page.wait_for_function("document.fullscreenElement === null")
 
 
 def carousel_fixture(navigation_script):
@@ -240,4 +283,4 @@ if __name__ == "__main__":
         check_carousel(browser, base_url, script)
         check_videos(browser, base_url, use_live_provider=args.base_url is not None)
         browser.close()
-    print("Chromium verified desktop and mobile destinations, the carousel, and both video controls.")
+    print("Chromium verified navigation, the carousel, and inline and fullscreen playback controls.")
