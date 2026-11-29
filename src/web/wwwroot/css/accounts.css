@@ -1,0 +1,269 @@
+.account-page {
+    max-width: 50rem;
+    margin-inline: auto;
+    color: var(--ink);
+}
+
+.account-page .section-heading {
+    margin-block: .12rem .9rem;
+}
+
+.account-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    align-items: start;
+    gap: .85rem;
+}
+
+.account-panel,
+.account-message,
+.account-summary {
+    margin: 0;
+    border: 1px solid #ac9674;
+    background: #fff9ea72;
+}
+
+.account-panel {
+    padding: clamp(.8rem, 2vw, 1.2rem);
+}
+
+.account-panel--single {
+    max-width: 30rem;
+}
+
+.account-panel h2 {
+    margin: 0 0 .65rem;
+    font: 700 clamp(1.02rem, 1.8vw, 1.26rem)/1.2 var(--display);
+}
+
+.account-community {
+    margin-top: .85rem;
+}
+
+.account-community-brand {
+    display: inline-flex;
+    max-width: 100%;
+}
+
+.account-community-brand img {
+    display: block;
+    width: min(100%, 9.5rem);
+    height: auto;
+}
+
+.account-bookmark {
+    margin-top: 1rem;
+    padding-top: .85rem;
+    border-top: 1px solid #b8a586;
+}
+
+.account-bookmark h3 {
+    margin: 0 0 .55rem;
+    font: 700 1rem/1.2 var(--display);
+}
+
+.account-panel p,
+.account-footnote {
+    margin: 0 0 .8rem;
+    font-size: .98rem;
+    line-height: 1.5;
+}
+
+.account-panel p:last-child {
+    margin-bottom: 0;
+}
+
+.account-message,
+.account-summary {
+    display: block;
+    margin-bottom: .9rem;
+    padding: .65rem .9rem;
+    border-inline-start: 3px solid #395872;
+    line-height: 1.5;
+}
+
+.account-summary dt,
+.account-form > label:not(.account-confirm) {
+    font-weight: 700;
+}
+
+.account-summary dd {
+    margin: 0;
+}
+
+.account-form {
+    display: grid;
+    gap: .45rem;
+    justify-items: start;
+}
+
+.account-form > input {
+    width: 100%;
+    max-width: 25rem;
+    min-height: 2.75rem;
+    padding: .45rem .65rem;
+    border: 1px solid #816c50;
+    border-radius: .2rem;
+    background: #fffcf5;
+    color: #1e2a30;
+    font: inherit;
+}
+
+.account-form > .account-code {
+    width: 11rem;
+    max-width: 100%;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: .18em;
+}
+
+.account-form p {
+    margin: 0;
+}
+
+.account-page input:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.account-address {
+    overflow-wrap: anywhere;
+}
+
+.account-confirm {
+    display: flex;
+    align-items: start;
+    gap: .45rem;
+    padding-block: .3rem;
+    line-height: 1.42;
+}
+
+.account-confirm input {
+    width: 1rem;
+    height: 1rem;
+    flex: 0 0 auto;
+    margin: .17rem 0 0;
+    accent-color: #254861;
+}
+
+.account-action,
+.account-provider,
+.account-text-button {
+    min-height: 2.75rem;
+    line-height: 1.2;
+}
+
+.account-action {
+    padding: .5rem .85rem;
+    border: 1px solid #475f73;
+    border-radius: .2rem;
+    color: #f6f5ed;
+    background: linear-gradient(#2c455a, #142a3d);
+    font-weight: 700;
+    text-align: center;
+}
+
+.account-action:hover {
+    background: #39566c;
+}
+
+.account-form .account-action {
+    margin-top: .25rem;
+}
+
+.account-provider {
+    display: inline-grid;
+    place-items: center;
+    width: 180px;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
+.account-provider img {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+
+.account-provider-name {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.account-yandex-mark {
+    width: 1.5rem;
+    height: 1.5rem;
+    flex: 0 0 auto;
+}
+
+.account-text-button {
+    padding: .25rem 0;
+    border: 0;
+    color: var(--link);
+    background: transparent;
+    text-decoration: underline;
+    text-underline-offset: .17em;
+}
+
+.account-text-button:hover {
+    color: #573916;
+}
+
+.account-reset {
+    margin-top: .45rem;
+}
+
+.account-options {
+    display: grid;
+    gap: .45rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.account-option {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .2rem .65rem;
+    min-height: 2.75rem;
+    border-bottom: 1px solid #b8a586;
+}
+
+.account-option-status,
+.account-unavailable,
+.account-footnote {
+    color: #4d4437;
+}
+
+.account-option-status,
+.account-panel .account-option-status {
+    font-size: .87rem;
+}
+
+.account-panel .account-forum-note {
+    margin: .8rem 0 0;
+}
+
+.account-footnote {
+    max-width: 44em;
+    margin: 1rem 0 0;
+}
+
+.account-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem 1rem;
+    margin-top: .5rem;
+}
+
+@media (forced-colors: active) {
+    .account-text-button,
+    .account-provider {
+        border: 1px solid ButtonText;
+    }
+}

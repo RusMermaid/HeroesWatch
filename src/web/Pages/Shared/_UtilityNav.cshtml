@@ -3,23 +3,22 @@
     var currentPage = ViewContext.RouteData.Values["page"] as string;
     var currentUtility = ViewContext.RouteData.Values["utility"] as string;
     var icons = Url.Content("~/images/utility.svg");
+    var signedIn = User.Identity?.IsAuthenticated == true;
 }
 
 <nav class="utility-nav" aria-label="Site information">
-    <a asp-page="/About" aria-current="@(currentPage == "/About" ? "page" : null)">
-        <svg class="utility-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="@(icons)#about"></use></svg>
-        <span>About Us</span>
-    </a>
-    @foreach (var destination in UtilityModel.Destinations)
+    @foreach (var destination in UtilityModel.Navigation)
     {
-        <a asp-page="/Utility" asp-route-utility="@destination.Slug"
-           aria-current="@(UtilityModel.IsCurrent(destination, currentUtility) ? "page" : null)">
+        var targetPage = signedIn && destination.Page == "/Login" ? "/Account" : destination.Page;
+        var slug = targetPage == "/Utility" ? destination.Slug : null;
+        var isCurrent = currentPage == targetPage && (slug is null || destination.MatchesUtility(currentUtility));
+        <a asp-page="@targetPage" asp-route-utility="@slug" aria-current="@(isCurrent ? "page" : null)">
             <svg class="utility-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="@(icons)#@destination.Slug"></use></svg>
             <span>
-                @destination.Title
-                @if (destination.Slug == "messenger")
+                @(targetPage == "/Account" ? "Account" : destination.Title)
+                @if (destination.Note is { } note)
                 {
-                    <small>(planned)</small>
+                    <small>@note</small>
                 }
             </span>
         </a>

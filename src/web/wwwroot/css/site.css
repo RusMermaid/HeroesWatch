@@ -34,6 +34,14 @@ a { color: var(--link); text-underline-offset: .17em; }
 a:hover { color: #573916; }
 button { font: inherit; cursor: pointer; }
 img { max-width: 100%; }
+.site-footer {
+    padding: .65rem var(--page-gutter);
+    border-top: 1px solid var(--metal);
+    background: #142638;
+    font-size: .9rem;
+    text-align: center;
+}
+.site-footer a { color: #dce8ee; }
 a:focus-visible, button:focus-visible, summary:focus-visible {
     outline: 3px solid var(--focus);
     outline-offset: 3px;

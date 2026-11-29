@@ -8,6 +8,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Repository language-display metadata is never compiled or published. -->
     <Compile Remove="RepositoryMetadata/**" />
     <Content Remove="RepositoryMetadata/**" />

@@ -1,0 +1,22 @@
+namespace HeroesWatch.Web.Accounts;
+
+public sealed record Member(string Id, string Email, string? CommunityHandle);
+
+public sealed record CommunityRosterEntry(string Email, string Handle);
+
+public sealed record CommunityMigration(string Handle);
+
+public sealed record EmailChallenge(string Token, string Code, string Email)
+{
+    public override string ToString() => nameof(EmailChallenge);
+}
+
+public enum ExternalLoginStatus
+{
+    SignedIn,
+    Linked,
+    EmailProofRequired,
+    Conflict
+}
+
+public sealed record ExternalLoginResult(ExternalLoginStatus Status, Member? Member = null);
