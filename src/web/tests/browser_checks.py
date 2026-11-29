@@ -24,9 +24,29 @@ def click_destination(page, link, destination):
     expect(page.locator("#main-content h1")).to_be_visible()
 
 
+def check_masthead(page, image_name):
+    art = page.locator(".masthead-art")
+    selected = art.evaluate("""async image => {
+        await image.decode();
+        await document.fonts.ready;
+        return new URL(image.currentSrc).pathname;
+    }""")
+    assert selected == f"/images/{image_name}", f"Unexpected masthead artwork: {selected}"
+
+    def center_x(selector):
+        box = page.locator(selector).bounding_box()
+        assert box is not None, f"{selector} must be visible"
+        return box["x"] + box["width"] / 2
+
+    center = center_x(".masthead")
+    for selector in (".site-name", ".brand-crest", ".brand-tagline"):
+        assert abs(center_x(selector) - center) <= 2, f"{selector} is off the masthead centreline"
+
+
 def check_layout_and_links(browser, base_url):
     page = browser.new_page(viewport={"width": 1440, "height": 900})
     open_page(page, base_url + "/")
+    check_masthead(page, "heroes-watch-nightwatch.webp")
 
     rails = [page.locator(selector).bounding_box()
              for selector in ("#installments", "#main-content", "#concepts")]
@@ -64,6 +84,7 @@ def check_layout_and_links(browser, base_url):
     for width in (320, 390):
         mobile.set_viewport_size({"width": width, "height": 844})
         open_page(mobile, base_url + "/")
+        check_masthead(mobile, "heroes-watch-nightwatch-mobile.webp")
         viewport_width, content_width = mobile.evaluate("""async () => {
             await document.fonts.ready;
             const root = document.documentElement;

@@ -118,11 +118,11 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 
 .utility-nav {
     display: flex;
-    justify-content: flex-end;
+    justify-content: center;
     align-items: center;
     flex-wrap: wrap;
     gap: .2rem;
-    padding: .16rem clamp(.5rem, 2.5vw, 2.75rem);
+    padding: .18rem var(--page-gutter);
     border-top: 1px solid #45586b;
     border-bottom: 1px solid #adbac1;
 }
@@ -139,24 +139,49 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     color: #e3eaf0;
     font-size: clamp(.78rem, 1vw, .94rem);
     line-height: 1.15;
+    text-align: center;
     text-decoration: none;
 }
 .utility-nav small { font-weight: 400; }
 .utility-icon { flex: 0 0 auto; width: 1.05em; height: 1.05em; }
+/* Equal outside columns keep the publication's name on the page centreline.
+   The landscape occupies the left column; the latest edition occupies the right. */
 .masthead {
+    position: relative;
+    isolation: isolate;
     display: grid;
-    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.19fr) minmax(0, 1fr);
     align-items: center;
-    gap: clamp(1rem, 3vw, 4rem);
-    min-height: clamp(13.5rem, 17.4vw, 22rem);
-    padding: 1rem clamp(1.25rem, 4.5vw, 6rem) 1.1rem clamp(1rem, 7vw, 9rem);
-    border-bottom: 2px solid #afbac3;
-    background:
-        linear-gradient(0deg, #06141e64, transparent 26%, transparent 91%, #15213339),
-        #465874 url("../images/hwwoam-highlands.webp") center 24% / cover no-repeat;
-    box-shadow: inset 0 -3px 0 #3b3d38, inset 0 -4px 0 #ba9b67;
+    gap: clamp(.75rem, 1.25vw, 1.55rem);
+    min-height: clamp(14rem, 23.3vw, 29rem);
+    padding: 1rem var(--page-gutter);
+    border-bottom: 2px solid #96aab6;
+    background: #101e2e;
+    box-shadow: inset 0 -2px #192a3c, inset 0 -3px #748a96;
+}
+.masthead-scene {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    display: block;
+    overflow: hidden;
+    pointer-events: none;
+}
+.masthead-art {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+}
+.masthead-scene::after {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(0deg, #05101f58, transparent 23%);
+    content: "";
 }
 .wordmark {
+    grid-column: 2;
     position: relative;
     isolation: isolate;
     display: grid;
@@ -164,31 +189,31 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     align-content: center;
     justify-self: center;
     max-width: 100%;
-    padding: .3rem .5rem .75rem;
-    margin-left: clamp(0rem, 7vw, 9rem);
-    color: #f5eacf;
+    min-width: 0;
+    padding: .18rem .2rem .45rem;
+    color: #e6edf1;
     text-align: center;
     text-decoration: none;
 }
 .wordmark::before {
     position: absolute;
-    inset: 10% -8% -8%;
+    inset: 0 -9% -5%;
     z-index: -1;
-    background: radial-gradient(ellipse at 50% 46%, #0c1726ba, #13233388 46%, transparent 72%);
+    background: radial-gradient(ellipse at center, #08132686, #0b182b45 46%, transparent 75%);
     content: "";
 }
 .brand-crest {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: .35rem;
-    width: clamp(8rem, 15vw, 17rem);
-    margin-bottom: -.25rem;
+    gap: .45rem;
+    width: clamp(9rem, 14.5vw, 16rem);
+    margin-bottom: .12rem;
 }
 .brand-crest::before, .brand-crest::after {
     flex: 1;
     height: 5px;
-    background: linear-gradient(90deg, transparent, #a49269 40%, #f6dda1);
+    background: linear-gradient(90deg, transparent, #90acbb 40%, #e8ede6);
     clip-path: polygon(0 60%, 87% 28%, 93% 0, 100% 50%, 93% 100%, 87% 70%);
     content: "";
 }
@@ -202,49 +227,51 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 }
 .brand-emblem {
     display: block;
-    width: clamp(2.75rem, 4vw, 4.75rem);
+    width: clamp(2.75rem, 3.5vw, 4.4rem);
     background-position: 0 0;
     filter: drop-shadow(0 2px 2px #07101e);
 }
 .site-name {
-    color: #fbefd2;
-    font: 650 clamp(2.5rem, 4.4vw, 5.6rem)/1.03 var(--display);
-    letter-spacing: -.055em;
+    color: #edf2ef;
+    font: 650 clamp(2.55rem, 4.3vw, 5.5rem)/1.03 var(--display);
+    letter-spacing: -.04em;
     white-space: nowrap;
-    text-shadow: 0 1px 0 #fff4cb, 0 2px 0 #76623c, 0 3px 0 #342a22,
-                 1px 4px 3px #0b1421, 0 3px 9px #091423, 0 0 16px #152133;
+    text-shadow: 0 1px #fffdf0, 0 2px #93a5ab, 0 3px #344957,
+                 0 4px 4px #07111e, 0 1px 11px #05101d;
 }
 .brand-tagline {
     display: block;
-    margin-top: .7rem;
-    padding: .23em 1.3em .34em;
+    margin-top: .75rem;
+    padding: .26em 1.3em .34em;
     --tip: .67rem;
     clip-path: var(--hexagon);
-    border-block: 1px solid #8c754d;
-    color: #242529;
-    background: linear-gradient(94deg, #d0bb95f5, #f5e7c8f5 18% 78%, #d0b990f5), var(--hide);
-    font-size: clamp(.82rem, 1.28vw, 1.35rem);
+    border-block: 1px solid #94a8b3;
+    color: #e2e9e9;
+    background: linear-gradient(90deg, #102130c9, #172d40eb 20% 80%, #102130c9);
+    font-size: clamp(.84rem, 1.15vw, 1.27rem);
     font-style: italic;
-    font-weight: 600;
-    line-height: 1.25;
-    text-shadow: 0 1px #fff5dc;
+    line-height: 1.3;
+    text-shadow: 0 1px 2px #07111b;
 }
 .wordmark:hover .site-name { color: white; }
 .recent-stories {
+    grid-column: 3;
     position: relative;
+    align-self: start;
     justify-self: end;
-    width: min(100%, 37rem);
+    margin-top: clamp(.5rem, 2.3vw, 2.8rem);
+    width: min(100%, 31rem);
 }
 .recent-link {
     --tip: clamp(.6rem, 1.1vw, 1.25rem);
-    --rim: 3px;
-    --edge: linear-gradient(145deg, #e4d6af, #92876a 20%, #cbd9da 39%, #76828b 58%, #a08b65 80%, #dac79e);
+    --rim: 2px;
+    --edge: linear-gradient(145deg, #d2dddf, #738a99 22%, #b9c9ce 44%, #596e80 78%, #b3c2c7);
     --enamel: linear-gradient(105deg, #16293aeb, #101d2df5), var(--leather);
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     gap: clamp(.6rem, 1.05vw, 1.2rem);
     align-items: center;
-    min-height: clamp(6.2rem, 8.5vw, 9.5rem);
+    min-height: clamp(5.8rem, 7.75vw, 8.8rem);
     padding: .62rem calc(var(--tip) + .55rem);
     color: #f3f1e9;
     filter: drop-shadow(0 1px 1px #111b23) drop-shadow(0 3px 5px #06101ca0);
@@ -262,17 +289,16 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 .recent-label {
     display: block;
     padding-bottom: .29rem;
-    border-bottom: 1px solid #8a826c;
-    color: #d8c9a8;
+    border-bottom: 1px solid #718592;
+    color: #c1d0dc;
     font: 600 clamp(.65rem, .84vw, .85rem)/1.2 var(--display);
     letter-spacing: .075em;
     text-transform: uppercase;
 }
 .recent-title {
-    font-size: clamp(1rem, 1.48vw, 1.72rem);
-    line-height: 1.09;
+    font: 700 clamp(1.05rem, 1.55vw, 1.65rem)/1.12 Georgia, serif;
     letter-spacing: -.018em;
-    text-wrap: pretty;
+    text-wrap: balance;
 }
 .carousel-controls {
     display: flex;
@@ -503,7 +529,13 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     letter-spacing: -.043em;
     text-wrap: pretty;
 }
-.editorial-title { margin-top: .82rem; }
+.editorial-title {
+    margin-top: .85rem;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: clamp(2rem, 3.1vw, 3.8rem);
+    letter-spacing: -.035em;
+    text-wrap: balance;
+}
 .editorial-title a, .editorial-item-title a { color: inherit; text-decoration: none; }
 .editorial-title a:hover, .editorial-item-title a:hover { color: #365268; text-decoration: underline; }
 .editorial-meta {
@@ -643,13 +675,31 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     border-top: 1px solid #bcae90;
 }
 .editorial-thumb { width: 100%; height: auto; border: 1px solid #8a7956; }
-.editorial-item-title { margin: .42rem 0; color: var(--ink); font: 700 clamp(1.22rem, 1.8vw, 1.95rem)/1.15 var(--display); }
+.editorial-item-title { margin: .42rem 0; color: var(--ink); font: 700 clamp(1.22rem, 1.8vw, 1.95rem)/1.15 Georgia, serif; }
 .editorial-item .editorial-summary { margin: .45rem 0 0; line-height: 1.45; }
 
 @media (max-width: 58rem) {
-    .masthead { grid-template-columns: minmax(0, 1.27fr) minmax(0, 1fr); gap: 1rem; padding-inline: 4vw; }
-    .recent-link { grid-template-columns: minmax(0, .68fr) minmax(0, 1.32fr); }
-    .wordmark { margin-left: 1vw; }
+    .masthead {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: 24vw auto;
+        justify-items: center;
+        gap: .45rem;
+        min-height: 0;
+        padding: 0 var(--page-gutter) .75rem;
+    }
+    .masthead-scene { inset: 0 0 auto; height: 24vw; }
+    .wordmark, .recent-stories { grid-column: 1; align-self: center; justify-self: center; }
+    .recent-stories { width: min(100%, 27rem); margin-top: 0; }
+    .recent-link {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2.8fr);
+        gap: .8rem;
+        min-height: 0;
+        padding: .42rem calc(var(--tip) + .38rem);
+    }
+    .site-name { font-size: clamp(2.65rem, 5.6vw, 3.4rem); }
+    .brand-emblem { width: 2.7rem; }
+    .brand-tagline { margin-top: .45rem; font-size: 1rem; }
+    .recent-copy { gap: .22rem; }
     .primary-nav::before, .primary-nav::after { max-width: 3rem; }
     .mobile-jumps {
         display: flex;
@@ -678,24 +728,32 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     .editorial-title, .section-heading, .editorial-feed-title { font-size: clamp(1.95rem, 5vw, 3rem); }
 }
 @media (max-width: 40rem) {
-    .utility-nav { justify-content: center; padding: .07rem .1rem; }
-    .utility-nav a { padding-inline: .78rem; min-height: 2.05rem; }
-    .masthead {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 1rem;
-        min-height: 0;
-        padding: 1rem .9rem .9rem;
-        background-position: center, center 24%;
+    .utility-nav {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: .12rem .18rem;
+        padding: .16rem .3rem;
     }
-    .wordmark { padding: .1rem .2rem .2rem; margin-left: 0; }
+    .utility-nav a { min-width: 0; padding: .22rem .55rem; min-height: 2.25rem; }
+    .utility-nav a:has(small) > span { display: grid; justify-items: center; width: max-content; line-height: 1.1; }
+    .utility-nav a:has(small) small { display: block; }
+    /* Keep the lookout and the glass together above the publication title.
+       The wide desktop composition is replaced by a dedicated mobile illustration. */
+    .masthead {
+        grid-template-rows: auto auto;
+        gap: .64rem;
+        padding: clamp(6.4rem, 29vw, 11.6rem) .85rem .8rem;
+    }
+    .masthead-scene { inset: 0 0 auto; width: 100%; height: auto; aspect-ratio: 12 / 5; }
+    .masthead-art { object-position: center top; }
+    .masthead-scene::after { background: linear-gradient(0deg, #101e2e, transparent 14%); }
+    .wordmark { padding: .1rem .2rem .2rem; }
     .wordmark::before { inset-inline: 0; }
     .brand-crest { width: 8.5rem; margin-bottom: -.2rem; }
     .brand-emblem { width: 2.45rem; }
     .site-name { font-size: clamp(2.3rem, 9.5vw, 3.35rem); }
     .brand-tagline { margin-top: .38rem; font-size: clamp(.8rem, 3.4vw, 1rem); }
-    .recent-stories { justify-self: center; width: min(100%, 29rem); }
     .recent-link { grid-template-columns: 26% minmax(0, 1fr); min-height: 0; padding: .42rem calc(var(--tip) + .3rem); gap: .65rem; }
-    .recent-copy { gap: .22rem; }
     .recent-label { padding-bottom: .17rem; font-size: .66rem; }
     .recent-title { font-size: clamp(.98rem, 3.5vw, 1.15rem); }
     .primary-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .16rem .22rem; padding: .22rem .36rem; }
@@ -715,8 +773,8 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     .editorial-meta { font-size: .84rem; gap: .2rem .5rem; }
     .editorial-meta [aria-hidden="true"] { display: none; }
     .editorial-meta > time { padding-inline-start: .5rem; border-inline-start: 1px solid #a5977e; }
-    .utility-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .12rem .18rem; padding: .16rem .3rem; }
-    .utility-nav a { gap: .24rem; padding: .22rem .55rem; min-height: 2.25rem; font-size: .75rem; text-align: center; }
+    .utility-nav a { gap: .24rem; font-size: .75rem; }
+    .utility-nav a[href$="/platforms"] > span { width: min-content; }
     .utility-icon { width: .98em; height: .98em; }
     .portal-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "installments" "concepts"; padding-inline: .48rem; }
     #main-content { padding: 1rem .85rem 1.2rem; }

@@ -22,6 +22,13 @@
         <header class="site-header">
             <partial name="_UtilityNav" />
             <div class="masthead">
+                <picture class="masthead-scene">
+                    <source media="(max-width: 40rem)" srcset="@Url.Content("~/images/heroes-watch-nightwatch-mobile.webp")"
+                            width="960" height="400">
+                    <img class="masthead-art" src="~/images/heroes-watch-nightwatch.webp" asp-append-version="true"
+                         width="1920" height="474" fetchpriority="high"
+                         alt="A lookout studies the moonlit valley and harbour of Heroes Watch through a brass spyglass.">
+                </picture>
                 <a class="wordmark" asp-page="/Index" aria-label="Heroes Watch home">
                     <span class="brand-crest" aria-hidden="true"><span class="brand-emblem"></span></span>
                     <span class="site-name">Heroes Watch</span>
