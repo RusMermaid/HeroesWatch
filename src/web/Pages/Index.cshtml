@@ -1,7 +1,18 @@
 @page
 @model HeroesWatch.Web.Pages.IndexModel
-@{
-    ViewData["Title"] = Model.Heading;
-}
 
-<partial name="_News" model="Model" />
+@if (Model.Articles.Count == 0)
+{
+    <partial name="_News" model="Model" />
+}
+else
+{
+    <partial name="_EditorialFeature" model="Model.Articles[0]" />
+
+    @if (Model.Articles.Count > 1)
+    {
+        <section class="editorial-feed" aria-label="More from Heroes Watch">
+            <partial name="_EditorialList" model="Model.Articles.Skip(1)" />
+        </section>
+    }
+}

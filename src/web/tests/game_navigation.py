@@ -1,31 +1,57 @@
-"""Check internal navigation in a published Heroes Watch site."""
+"""Check links and article markup in published Heroes Watch pages."""
 
+import argparse
 import re
 import subprocess
-import sys
 import tempfile
 import time
-from collections import defaultdict
-from contextlib import closing
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from http.client import HTTPConnection
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 
-GAME_NAMES = (
-    "Heroes I", "Heroes II", "Heroes III", "Heroes IV",
-    "Heroes V", "Heroes VI", "Heroes VII", "Olden Era",
-)
-MENU = [("All", "/")] + [
-    (name, f"/heroes/{number}") for number, name in enumerate(GAME_NAMES, start=1)
-]
-SECTIONS = {"News": "/", "Lore": "/lore", "About": "/about"}
+ARTICLE = "/articles/day-of-reckoning-gameplay-showcase"
+GAMES = dict(zip(
+    ("Heroes I", "Heroes II", "Heroes III", "Heroes IV", "Heroes V", "Heroes VI",
+     "Heroes VII", "Olden Era"),
+    (f"/heroes/{number}" for number in range(1, 9)),
+    strict=True,
+))
+EDITORIAL = {
+    "Latest": "/", "News": "/news", "Reviews": "/reviews", "Features": "/features",
+    "Guides": "/guides", "Downloads": "/downloads",
+}
+UTILITY = {
+    "About Us": "/about", "Contact Us": "/contact", "Other Platforms": "/platforms",
+    "Donations": "/donations", "Login": "/login", "Messenger": "/messenger",
+}
+MEDIA = {
+    "Might & Magic": "/media/might-and-magic", "Books": "/media/books",
+    "Board Games": "/media/board-games", "Expansions": "/media/expansions",
+}
+CONCEPTS = {
+    "Realms": "/lore/realms", "Worlds": "/lore/worlds", "Factions": "/lore/factions",
+    "Heroes": "/lore/heroes", "Creatures": "/lore/creatures", "Artifacts": "/lore/artifacts",
+}
 BOARDS = {
-    "General discussion": "/boards/general",
-    "Strategy & tactics": "/boards/strategy",
+    "General discussion": "/boards/general", "Strategy & tactics": "/boards/strategy",
     "Fan projects": "/boards/fan-projects",
 }
+LINK_GROUPS = (
+    (".utility-nav", UTILITY),
+    (".editorial-nav", EDITORIAL),
+    ("#installments", GAMES | MEDIA),
+    ("#concepts", {"Worlds & Lore": "/lore"} | CONCEPTS | {"Browse boards": "/boards"} | BOARDS),
+)
+VIDEOS = {
+    "eWg-Seertzc": "https://www.youtube.com/watch?v=eWg-Seertzc",
+    "7ShiZQzdN3g": "https://www.youtube.com/shorts/7ShiZQzdN3g",
+}
+COMPARISON_VIDEO = "https://www.youtube.com/watch?v=f2ynoEuoWD0"
+TEAM_FAQ = "https://www.reddit.com/r/heroes3/comments/1y2333f/homm_3_day_of_reckoning_gameplay_showcase/"
 
 
 def expect(actual, expected, location):
@@ -33,100 +59,152 @@ def expect(actual, expected, location):
         raise AssertionError(f"{location}: expected {expected!r}, got {actual!r}")
 
 
+@dataclass
+class Element:
+    tag: str
+    attrs: dict
+    parent: "Element | None" = None
+    parts: list = field(default_factory=list)
+
+    @property
+    def text(self):
+        return " ".join("".join(self.parts).split())
+
+    def matches(self, selector):
+        if selector.startswith("."):
+            return selector[1:] in self.attrs.get("class", "").split()
+        if selector.startswith("#"):
+            return selector[1:] == self.attrs.get("id")
+        return self.tag == selector
+
+    def inside(self, selector):
+        ancestor = self.parent
+        while ancestor:
+            if ancestor.matches(selector):
+                return True
+            ancestor = ancestor.parent
+        return False
+
+
 class NavigationPage(HTMLParser):
     void = set("area base br col embed hr img input link meta param source track wbr".split())
 
-    def __init__(self):
+    def __init__(self, html):
         super().__init__()
-        self.stack = [("", "", False)]
-        self.captures = []
-        self.links = defaultdict(list)
-        self.headings = defaultdict(list)
-        self.game_summaries = []
-        self.wordmark = None
+        self.stack = []
+        self.elements = []
+        self.feed(html)
+        self.close()
 
     def handle_starttag(self, tag, attrs):
-        if tag in self.void:
-            return
-        attrs = dict(attrs)
-        _, region, hidden = self.stack[-1]
-        if tag == "aside":
-            region = attrs.get("aria-labelledby") or attrs.get("aria-label") or tag
-        elif tag == "details" and "heroes-menu" in attrs.get("class", "").split():
-            region = "games"
-        elif tag in ("main", "nav", "header"):
-            region = tag
-        hidden = hidden or "hidden" in attrs or attrs.get("aria-hidden") == "true"
-        self.stack.append((tag, region, hidden))
-        if not hidden and tag in ("a", "h1", "h2", "summary"):
-            self.captures.append((tag, attrs, []))
+        element = Element(tag, dict(attrs), self.stack[-1] if self.stack else None)
+        self.elements.append(element)
+        if tag not in self.void:
+            self.stack.append(element)
 
     def handle_data(self, data):
-        if not self.stack[-1][2]:
-            for _, _, parts in self.captures:
-                parts.append(data)
+        if self.stack and self.stack[-1].tag not in ("script", "style"):
+            for element in self.stack:
+                element.parts.append(data)
 
     def handle_endtag(self, tag):
-        if tag != self.stack[-1][0]:
-            return
-        _, region, hidden = self.stack.pop()
-        if hidden or not self.captures or self.captures[-1][0] != tag:
-            return
-        _, attrs, parts = self.captures.pop()
-        label = " ".join("".join(parts).split())
-        if tag == "a":
-            href = attrs.get("href")
-            self.links[region].append((label, href, attrs.get("aria-current") or "false"))
-            if region == "header" and "wordmark" in attrs.get("class", "").split() and label:
-                self.wordmark = href
-        elif tag == "summary" and region == "games":
-            self.game_summaries.append(label)
-        elif region == "main":
-            self.headings[tag].append(label)
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
 
-    def href(self, region, name, expected):
-        matches = [href for label, href, _ in self.links[region] if label == name]
-        expect(matches, [expected], f"{region} link {name!r}")
-        return matches[0]
+    def select(self, selector, inside=None):
+        return [element for element in self.elements if element.matches(selector)
+                and (inside is None or element.inside(inside))]
+
+    def hrefs(self, region):
+        return [link.attrs.get("href") for link in self.select("a", inside=region)]
 
 
 def check_navigation(base_url):
-    host = urlsplit(base_url).netloc
+    def visit(path, heading=None, notice=False):
+        with urlopen(base_url + path, timeout=10) as response:
+            expect(response.status, 200, path)
+            page = NavigationPage(response.read().decode("utf-8"))
 
-    def visit(path, heading, game=None, empty_board=False):
-        with closing(HTTPConnection(host, timeout=10)) as client:
-            client.request("GET", path)
-            with client.getresponse() as response:
-                expect(response.status, 200, path)
-                page = NavigationPage()
-                page.feed(response.read().decode("utf-8"))
-                page.close()
-
-        active = "All" if path == "/" else game
-        expected_menu = [(name, href, "page" if name == active else "false") for name, href in MENU]
-        expect(page.links["games"], expected_menu, f"{path} game menu")
-        expect(page.game_summaries, ["Heroes"], f"{path} game menu control")
-        expect(page.headings["h1"], [heading], f"{path} H1")
-        expect(page.wordmark, "/", f"{path} home wordmark")
-        if empty_board:
-            expect("Under construction" in page.headings["h2"], True, f"{path} construction notice")
+        expect([el.attrs.get("href") for el in page.select(".wordmark")], ["/"],
+               f"{path} home masthead")
+        expect(len(page.select("h1", inside="#main-content")), 1, f"{path} main heading count")
+        if heading is not None:
+            expect(page.select("h1", inside="#main-content")[0].text, heading, f"{path} main heading")
+        if notice:
+            expect("Under construction" in [el.text for el in page.select("h2", inside="#main-content")],
+                   True, f"{path} construction notice")
         return page
 
-    home = visit("/", "News")
-    for name, href in MENU[1:]:
-        game = visit(home.href("games", name, href), f"{name} News", game=name)
-        visit(game.href("games", "All", "/"), "News")
+    home = visit("/")
+    for region, destinations in LINK_GROUPS:
+        links = [(el.text, el.attrs.get("href")) for el in home.select("a", inside=region)]
+        # Messenger has a visible planning label on the masthead.
+        if region == ".utility-nav":
+            links = [("Messenger" if label.startswith("Messenger") else label, href)
+                     for label, href in links]
+        expect(links, list(destinations.items()), f"{region} links")
 
-    for name, href in SECTIONS.items():
-        section = visit(home.href("nav", name, href), name)
-        visit(section.wordmark, "News")
+    emblems = home.select(".nav-emblem")
+    expect(len(emblems), 18, "rail emblem count")
+    for index, emblem in enumerate(emblems):
+        expect(emblem.matches(f".emblem-{index}"), True, f"rail emblem {index}")
+        expect(emblem.attrs.get("aria-hidden"), "true", f"rail emblem {index} aria-hidden")
 
-    directory = visit(home.href("Community", "Browse boards", "/boards"), "Discussion boards", empty_board=True)
-    for source, region in ((home, "board-rail-heading"), (directory, "main")):
-        for title, href in BOARDS.items():
-            board = visit(source.href(region, title, href), title, empty_board=True)
-            visit(board.href("Community", "Browse boards", "/boards"), "Discussion boards", empty_board=True)
-            visit(board.wordmark, "News")
+    for regions in GAMES, MEDIA, CONCEPTS, BOARDS, EDITORIAL, UTILITY:
+        for heading, path in regions.items():
+            if path == "/":
+                continue
+            notice = regions is BOARDS or (regions is UTILITY and path != "/about")
+            page = visit(path, heading, notice)
+            current = [el for el in page.select("a")
+                       if el.attrs.get("href") == path and el.attrs.get("aria-current") == "page"]
+            expect(bool(current), True, f"{path} current marquee, section, or rail link")
+            if path in ("/news", "/heroes/3"):
+                expect(ARTICLE in page.hrefs("#main-content"), True, f"{path} opening news story")
+
+    directory = visit("/boards", "Discussion boards", notice=True)
+    expect(directory.hrefs(".board-directory"), list(BOARDS.values()), "board directory")
+    with urlopen(base_url + "/?game=olden-era", timeout=10) as response:
+        expect(response.url, base_url + "/heroes/8", "Olden Era legacy URL")
+    visit("/lore", "Worlds & Lore")
+    for missing in ("/heroes/9", "/articles/unknown", "/boards/unknown", "/lore/unknown",
+                    "/media/unknown", "/unknown"):
+        try:
+            with urlopen(base_url + missing, timeout=10):
+                raise AssertionError(f"{missing}: expected a 404")
+        except HTTPError as error:
+            expect(error.code, 404, missing)
+            error.close()
+
+    slides = home.select(".carousel-slide")
+    feed = [el.attrs["href"] for el in home.select("a", inside="#main-content")
+            if el.attrs.get("href", "").startswith("/articles/")]
+    recent = [el.attrs["href"] for el in home.select("a", inside=".carousel-slide")]
+    expect(len(recent), len(slides), "one destination per slide")
+    expect(len(set(feed)), len(feed), "distinct published articles")
+    expect(recent, feed[:5], "latest five or fewer published articles in order")
+    expect(bool(recent), True, "at least the opening published article")
+    for path in recent:
+        page = visit(path)
+        expect(bool(page.select(".editorial-feature")), True, f"{path} full published article")
+
+    article = visit(ARTICLE)
+    expect([el.attrs["datetime"] for el in article.select("time", inside="#main-content")],
+           ["2026-11-29"], "opening article publication date")
+    body_links = article.hrefs(".editorial-body")
+    expect(COMPARISON_VIDEO in body_links, True, "earlier footage linked from the article")
+    expect(TEAM_FAQ in body_links, True, "team FAQ linked from the article")
+    launch_links = {el.attrs["data-video-id"]: el.attrs["href"]
+                    for el in article.select(".video-launch", inside=".editorial-feature")}
+    expect(launch_links, VIDEOS, "video launch links and IDs")
+    expect(len(article.select(".video-launch", inside=".editorial-feature")), 2, "video launch count")
+    expect([el.attrs["href"] for el in article.select(".video-external", inside=".editorial-feature")],
+           list(VIDEOS.values()), "external video fallbacks")
+    expect(len(article.select("iframe", inside=".editorial-feature")), 0, "load players on demand")
+    expect(len(article.select(".editorial-video--short", inside=".editorial-feature")), 1,
+           "one portrait video")
 
 
 def listening_url(server, log):
@@ -140,17 +218,21 @@ def listening_url(server, log):
     raise RuntimeError(f"Kestrel failed to start:\n{log.read_text(encoding='utf-8', errors='replace')}")
 
 
-def main(published):
+@contextmanager
+def site_url(args):
+    if args.base_url:
+        yield args.base_url.rstrip("/")
+        return
     with tempfile.TemporaryDirectory() as temp:
         log = Path(temp) / "kestrel.log"
         with log.open("wb") as output:
             server = subprocess.Popen(
                 ["dotnet", "HeroesWatch.Web.dll", "--urls", "http://127.0.0.1:0",
                  "--Logging:LogLevel:Microsoft.Hosting.Lifetime=Information"],
-                cwd=published, stdout=output, stderr=subprocess.STDOUT,
+                cwd=Path(args.published).resolve(), stdout=output, stderr=subprocess.STDOUT,
             )
             try:
-                check_navigation(listening_url(server, log))
+                yield listening_url(server, log)
             finally:
                 server.terminate()
                 try:
@@ -158,10 +240,18 @@ def main(published):
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait()
-    print("Verified the Heroes menu, main sections, board links, empty-board notices and home wordmark.")
+
+
+def site_arguments(description):
+    parser = argparse.ArgumentParser(description=description)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("published", nargs="?", help="dotnet publish output directory")
+    target.add_argument("--base-url", help="existing site to test, e.g. https://heroeswatch.net")
+    return parser
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: python game_navigation.py <published-directory>")
-    main(Path(sys.argv[1]).resolve())
+    parser = site_arguments(__doc__)
+    with site_url(parser.parse_args()) as base_url:
+        check_navigation(base_url)
+    print("Verified editorial, utility, installment, media, lore, discussion, and article routes.")

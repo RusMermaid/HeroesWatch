@@ -1,0 +1,28 @@
+@using HeroesWatch.Web.Reading
+@model (EditorialVideo Video, string? Poster, string Alt, bool Lead)
+@{
+    var video = Model.Video;
+    var watchUrl = video.IsShort
+        ? $"https://www.youtube.com/shorts/{Uri.EscapeDataString(video.Id)}"
+        : $"https://www.youtube.com/watch?v={Uri.EscapeDataString(video.Id)}";
+    var mediaClass = video.IsShort ? "editorial-media editorial-video editorial-video--short" : "editorial-media editorial-video";
+}
+
+<figure class="@mediaClass">
+    <div class="video-viewport">
+        <a class="video-launch" href="@watchUrl" data-video-id="@video.Id" data-video-title="@video.Title"
+           aria-label="Play @video.Title">
+            @if (!string.IsNullOrWhiteSpace(Model.Poster))
+            {
+                <img class="editorial-image" src="@Url.Content("~" + Model.Poster)" alt="@Model.Alt"
+                     width="@(video.IsShort ? 405 : 1280)" height="720"
+                     loading="@(Model.Lead ? null : "lazy")" fetchpriority="@(Model.Lead ? "high" : null)" decoding="async">
+            }
+            <span class="video-play" aria-hidden="true">▶</span>
+        </a>
+    </div>
+    <figcaption class="video-caption">
+        <span class="video-title">@video.Title</span>
+        <a class="video-external" href="@watchUrl" aria-label="Watch on YouTube (@video.Title)">Watch on YouTube</a>
+    </figcaption>
+</figure>

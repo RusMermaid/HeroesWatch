@@ -1,18 +1,41 @@
-<aside class="rail community-rail" aria-label="Community">
-    <section class="rail-panel">
-        <h2 class="rail-heading">Recent discussions</h2>
-        <p class="rail-note">No discussion topics yet.</p>
+@using HeroesWatch.Web.Pages
+@{
+    var currentPage = ViewContext.RouteData.Values["page"] as string;
+    var currentSection = ViewContext.RouteData.Values["section"] as string;
+    var currentTopic = ViewContext.RouteData.Values["topic"] as string;
+    var currentBoard = ViewContext.RouteData.Values["board"] as string;
+    var isLore = string.Equals(currentSection, "lore", StringComparison.OrdinalIgnoreCase);
+}
+
+<aside class="rail concepts-rail" id="concepts" tabindex="-1" aria-label="Lore and community">
+    <section class="rail-panel" aria-labelledby="concepts-heading">
+        <h2 class="rail-heading" id="concepts-heading">Concepts</h2>
         <ul class="rail-links">
-            <li><a asp-page="/Boards" asp-route-board="">Browse boards</a></li>
+            <li><a asp-page="/Lore" aria-current="@(currentPage == "/Lore" ? "page" : null)">Worlds &amp; Lore</a></li>
+            @foreach (var entry in ReferenceCatalog.Concepts)
+            {
+                <li>
+                    <a asp-page="/Reference" asp-route-section="lore" asp-route-topic="@entry.Slug"
+                       aria-current="@(isLore && entry.Matches(currentTopic) ? "page" : null)">
+                        <span class="nav-emblem emblem-@entry.Emblem" aria-hidden="true"></span>
+                        <span>@entry.Title</span>
+                    </a>
+                </li>
+            }
         </ul>
     </section>
-    <section class="rail-panel">
-        <h2 class="rail-heading">Community links</h2>
+    <section class="rail-panel" aria-labelledby="discussion-boards-heading">
+        <h2 class="rail-heading" id="discussion-boards-heading">Discussion boards</h2>
         <ul class="rail-links">
-            <li><a href="https://www.forum.acidcave.net/">Acid Cave forum</a></li>
-            <li><a href="https://heroes.thelazy.net/">Heroes III Wiki</a></li>
-            <li><a href="https://mapy.heroes.net.pl/">Krypta Map</a></li>
-            <li><a href="https://vcmi.eu/">VCMI</a></li>
+            <li><a asp-page="/Boards" asp-route-board=""
+                   aria-current="@(currentPage == "/Boards" && currentBoard is null ? "page" : null)">Browse boards</a></li>
+            @foreach (var board in BoardsModel.Boards)
+            {
+                <li>
+                    <a asp-page="/Boards" asp-route-board="@board.Slug"
+                       aria-current="@(string.Equals(board.Slug, currentBoard, StringComparison.OrdinalIgnoreCase) ? "page" : null)">@board.Title</a>
+                </li>
+            }
         </ul>
     </section>
 </aside>

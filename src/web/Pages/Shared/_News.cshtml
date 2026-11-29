@@ -1,21 +1,17 @@
 @model HeroesWatch.Web.Pages.IndexModel
 
-<h1 class="section-heading">@Model.Heading</h1>
-
-@if (Model.Articles.Count == 0)
-{
-    var noticeText = Model.SelectedGame is null
-        ? "News from across the Heroes series will appear here."
-        : $"News about {Model.SelectedGame.Label} will appear here.";
-    @await Html.PartialAsync("_ConstructionNotice", noticeText)
-}
-else
-{
-    @foreach (var article in Model.Articles)
+<section class="editorial-feed">
+    <h1 class="editorial-feed-title">@Model.Heading</h1>
+    @if (Model.Articles.Count == 0)
     {
-        <article>
-            <h2>@article.Title</h2>
-            <p>@article.Summary</p>
-        </article>
+        <partial name="_ConstructionNotice" model="Model.EmptyMessage" />
+        @if (Model.SelectedGame is not null || Model.Section != "Latest")
+        {
+            <p><a asp-page="/Index">Browse latest articles</a></p>
+        }
     }
-}
+    else
+    {
+        <partial name="_EditorialList" model="Model.Articles" />
+    }
+</section>

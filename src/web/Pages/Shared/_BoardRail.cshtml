@@ -1,16 +1,37 @@
+@using HeroesWatch.Web.Pages
 @{
-    var currentBoard = ViewContext.RouteData.Values["board"] as string;
+    var selectedGame = (ViewData.Model as IndexModel)?.SelectedGame;
+    var currentSection = ViewContext.RouteData.Values["section"] as string;
+    var currentTopic = ViewContext.RouteData.Values["topic"] as string;
+    var isMedia = string.Equals(currentSection, "media", StringComparison.OrdinalIgnoreCase);
 }
 
-<aside class="rail board-rail" aria-labelledby="board-rail-heading">
-    <section class="rail-panel">
-        <h2 class="rail-heading" id="board-rail-heading">Discussion boards</h2>
+<aside class="rail installments-rail" id="installments" tabindex="-1" aria-label="Games and media">
+    <section class="rail-panel" aria-labelledby="installments-heading">
+        <h2 class="rail-heading" id="installments-heading">Installments</h2>
         <ul class="rail-links">
-            @foreach (var board in HeroesWatch.Web.Pages.BoardsModel.Boards)
+            @foreach (var game in GameVersion.Supported)
             {
                 <li>
-                    <a asp-page="/Boards" asp-route-board="@board.Slug"
-                       aria-current="@(string.Equals(board.Slug, currentBoard, StringComparison.OrdinalIgnoreCase) ? "page" : null)">@board.Title</a>
+                    <a asp-page="/Heroes" asp-route-version="@game.Number" aria-current="@(game == selectedGame ? "page" : null)">
+                        <span class="nav-emblem emblem-@(game.Number - 1)" aria-hidden="true"></span>
+                        <span>@game.Label</span>
+                    </a>
+                </li>
+            }
+        </ul>
+    </section>
+    <section class="rail-panel" aria-labelledby="games-media-heading">
+        <h2 class="rail-heading" id="games-media-heading">Games &amp; Media</h2>
+        <ul class="rail-links">
+            @foreach (var entry in ReferenceCatalog.Media)
+            {
+                <li>
+                    <a asp-page="/Reference" asp-route-section="media" asp-route-topic="@entry.Slug"
+                       aria-current="@(isMedia && entry.Matches(currentTopic) ? "page" : null)">
+                        <span class="nav-emblem emblem-@entry.Emblem" aria-hidden="true"></span>
+                        <span>@entry.Title</span>
+                    </a>
                 </li>
             }
         </ul>
