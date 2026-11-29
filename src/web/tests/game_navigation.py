@@ -138,6 +138,12 @@ def check_navigation(base_url):
         return page
 
     home = visit("/")
+    icons = [link.attrs["href"] for link in home.select("link") if link.attrs.get("rel") == "icon"]
+    expect(len(icons), 1, "site icon link")
+    with urlopen(base_url + icons[0], timeout=10) as response:
+        expect(response.headers.get_content_type().startswith("image/"), True, "site icon media type")
+        expect(response.read(4), bytes.fromhex("00 00 01 00"), "ICO file header")
+
     for region, destinations in LINK_GROUPS:
         links = [(el.text, el.attrs.get("href")) for el in home.select("a", inside=region)]
         # Messenger has a visible planning label on the masthead.
