@@ -7,7 +7,9 @@ import subprocess
 import tempfile
 from copy import copy
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from http.cookiejar import CookieJar
+from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
@@ -33,6 +35,8 @@ class WebResponse:
     location: str | None
     page: NavigationPage
     cache_control: str
+    date: str
+    set_cookies: tuple[str, ...]
 
 
 class BrowserSession:
@@ -52,7 +56,9 @@ class BrowserSession:
         with response:
             return WebResponse(response.code, response.headers.get("Location"),
                                NavigationPage(response.read().decode("utf-8")),
-                               response.headers.get("Cache-Control", ""))
+                               response.headers.get("Cache-Control", ""),
+                               response.headers.get("Date", ""),
+                               tuple(response.headers.get_all("Set-Cookie", ())))
 
     def submit(self, path, handler, fields=None):
         response = self.request(path)
@@ -75,6 +81,27 @@ def redirects_to(response, path, description):
 
 def main_page_text(response):
     return next(element.text for element in response.page.select("#main-content"))
+
+
+def expect_cookie_lifetime(response, matches_name, seconds, description):
+    cookies = [cookie for header in response.set_cookies for name, cookie in SimpleCookie(header).items()
+               if matches_name(name)]
+    expect(len(cookies), 1, description)
+    cookie = cookies[0]
+    expect(bool(cookie["httponly"]), True, description + " HttpOnly flag")
+    if cookie["max-age"]:
+        remaining = int(cookie["max-age"])
+    else:
+        assert cookie["expires"] and response.date, f"{description} needs a dated expiry"
+        expiry = parsedate_to_datetime(cookie["expires"])
+        issued = parsedate_to_datetime(response.date)
+        remaining = (expiry - issued).total_seconds()
+    assert seconds - 3 <= remaining <= seconds + 1, f"{description} expires after {remaining} seconds"
+
+
+def expect_member_cookie(response):
+    expect_cookie_lifetime(response, lambda name: name.endswith(".Session"), 86_400,
+                           "persistent member session")
 
 
 def load_community_fixture(published, work, data_directory):
@@ -124,16 +151,23 @@ def check_provider_entry(base):
         expect(bool(query.get("state")), True, f"{provider} callback state")
         expect(query.get("redirect_uri"), [f"{base}/signin-{provider.lower()}"],
                f"{provider} application callback")
+        expect_cookie_lifetime(response, lambda name: name.startswith(".AspNetCore.Correlation."), 300,
+                               f"{provider} correlation cookie")
+        expect_cookie_lifetime(response, lambda name: name == "HeroesWatch.Dev.Flow", 300,
+                               f"{provider} sign-in proof cookie")
 
 
 def check_email_and_roster(base, mail):
     reader = BrowserSession(base)
-    redirects_to(reader.submit("/login", "SendCode", {"Email": "reader@EXAMPLE.TEST"}), "/login",
-                 "email code request")
+    issued = reader.submit("/login", "SendCode", {"Email": "reader@EXAMPLE.TEST"})
+    redirects_to(issued, "/login", "email code request")
+    expect_cookie_lifetime(issued, lambda name: name == "HeroesWatch.Dev.Flow", 300, "email proof cookie")
     code = mail.read_code(EMAIL)
     wrong_code = "00000000" if code != "00000000" else "00000001"
     wrong = reader.submit("/login", "Verify", {"Code": wrong_code})
     expect(wrong.status, 200, "wrong code returns to the same form")
+    expect(any(header.startswith("HeroesWatch.Dev.Flow=") for header in wrong.set_cookies),
+           False, "wrong code does not extend the proof cookie")
     redirects_to(reader.request("/account"), "/login", "wrong code never authenticates")
     stale_browser = BrowserSession(base, reader.cookies)
 
@@ -161,12 +195,14 @@ def check_email_and_roster(base, mail):
 
     signed_in = reader.submit("/login", "Verify", {"Code": code})
     redirects_to(signed_in, "/account", "sign in with verified email")
+    expect_member_cookie(signed_in)
     reuse = stale_browser.submit("/login", "Verify", {"Code": code})
     redirects_to(stale_browser.request("/account"), "/login", "used code never authenticates again")
     assert reuse.status in (200, 302), "Consumed code must be handled in the sign-in flow"
 
     account = reader.request("/account")
     expect(account.status, 200, "member account page")
+    expect_member_cookie(account)
     expect("no-store" in account.cache_control, True, "private account contents are not cacheable")
     expect(EMAIL in main_page_text(account).casefold(), True, "account displays own email")
     expect([a.attrs.get("href") for a in account.page.select("a", inside=".utility-nav") if a.text == "Account"],
@@ -186,7 +222,11 @@ def check_email_and_roster(base, mail):
     expect(reader.request("/account").status, 200, "refused sign-out preserves session")
     redirects_to(reader.submit("/account", "Logout"), "/login", "sign out")
     redirects_to(reader.request("/account"), "/login", "signed-out session loses account access")
-    return list(other.cookies)
+    persistent = [cookie for cookie in other.cookies if not cookie.discard]
+    assert any(cookie.name.endswith(".Session") for cookie in persistent), (
+        "The member cookie must survive closing the browser."
+    )
+    return persistent
 
 
 def run(published):
@@ -212,6 +252,7 @@ def run(published):
         with site_url(args, extra_environment=test_environment, data_directory=data) as base:
             retained = BrowserSession(base, other_session).request("/account")
             expect(retained.status, 200, "member session survives a process restart")
+            expect_member_cookie(retained)
             expect(OTHER_EMAIL in main_page_text(retained), True, "member persists across processes")
             expect(COMMUNITY_HANDLE in main_page_text(retained), True, "bookmark persists across processes")
 

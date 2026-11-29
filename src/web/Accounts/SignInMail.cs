@@ -58,7 +58,7 @@ public sealed class SignInMail
             Body = $"""
                 Your Heroes Watch sign-in code is {code}.
 
-                Enter it in the browser where you requested it. It expires in 10 minutes.
+                Enter it in the browser where you requested it. It expires in {SignInLifetime.Minutes} minutes, or sooner if a Google or Yandex sign-in is already in progress.
                 If you did not request this code, you can ignore this email.
                 """
         };

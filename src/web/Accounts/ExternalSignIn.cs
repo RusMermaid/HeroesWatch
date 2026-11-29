@@ -88,8 +88,20 @@ public static class ExternalAuthenticationExtensions
             options.Cookie.Path = "/";
             options.Cookie.SameSite = SameSiteMode.Lax;
             options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-            options.ExpireTimeSpan = TimeSpan.FromMinutes(5);
+            options.ExpireTimeSpan = SignInLifetime.Duration;
             options.SlidingExpiration = false;
+            options.Events.OnSigningIn = context =>
+            {
+                // Even if provider consent took several minutes, keep the original absolute deadline.
+                context.CookieOptions.Expires = context.Properties.ExpiresUtc;
+                return Task.CompletedTask;
+            };
+            options.Events.OnValidatePrincipal = context =>
+            {
+                if (!SignInLifetime.IsCurrent(context.Properties, context.Options.TimeProvider!.GetUtcNow()))
+                    context.RejectPrincipal();
+                return Task.CompletedTask;
+            };
         });
 
         foreach (var provider in ExternalSignIn.SupportedProviders)
@@ -113,7 +125,7 @@ public static class ExternalAuthenticationExtensions
         options.CallbackPath = provider.CallbackPath;
         options.UsePkce = true;
         options.SaveTokens = false;
-        options.RemoteAuthenticationTimeout = TimeSpan.FromMinutes(10);
+        options.RemoteAuthenticationTimeout = SignInLifetime.Duration;
         options.Backchannel = new HttpClient(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -152,16 +164,16 @@ public static class ExternalAuthenticationExtensions
         options.Events.OnTicketReceived = context =>
         {
             SetPrivateResponseHeaders(context.Response);
-            if (!RedirectHttpResult.IsLocalUrl(context.ReturnUri))
+            if (!RedirectHttpResult.IsLocalUrl(context.ReturnUri) ||
+                !SignInLifetime.IsCurrent(context.Properties, context.Options.TimeProvider!.GetUtcNow()))
             {
                 context.HandleResponse();
                 context.Response.Redirect("/login?error=external");
                 return Task.CompletedTask;
             }
 
-            context.Properties!.IssuedUtc = null;
-            context.Properties.ExpiresUtc = null;
-            context.Properties.IsPersistent = false;
+            context.Properties!.IsPersistent = false;
+            context.Properties.AllowRefresh = false;
             return Task.CompletedTask;
         };
         options.Events.OnRemoteFailure = context =>
@@ -239,6 +251,9 @@ internal sealed class ExternalOAuthHandler(
     ILoggerFactory logger,
     UrlEncoder encoder) : OAuthHandler<OAuthOptions>(options, logger, encoder)
 {
+    protected override bool ValidateCorrelationId(AuthenticationProperties properties) =>
+        base.ValidateCorrelationId(properties) && SignInLifetime.IsCurrent(properties, TimeProvider.GetUtcNow());
+
     protected override async Task<HandleRequestResult> HandleRemoteAuthenticateAsync()
     {
         try

@@ -47,6 +47,10 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             return Show(flow, "Enter the code already requested, or start again to request a new one.");
         }
+        if (ConfirmLink && flow?.Subject is null)
+        {
+            return Show(null, "The provider sign-in expired. Please start again.");
+        }
         if (flow?.Subject is not null && !ConfirmLink)
         {
             return Show(flow, "Confirm that you want to link this provider to your verified email address.");
@@ -60,7 +64,7 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             return Show(flow, "Please wait a minute before requesting another code.");
         }
-        var challenge = store.StartEmailChallenge(address);
+        var challenge = store.StartEmailChallenge(address, flow?.Subject is null ? null : flow.ExpiresAt);
         if (challenge is null)
         {
             return Show(flow, "A new code is unavailable right now. Please wait before trying again.");
@@ -84,8 +88,13 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         }
 
         // Only an explicitly confirmed provider proof can accompany this mailbox challenge.
-        session.SaveFlow(HttpContext, new AccountFlow(Provider: flow?.Subject is null ? null : flow.Provider,
-            Subject: flow?.Subject, Email: challenge.Email, Token: challenge.Token));
+        var next = new AccountFlow(Provider: flow?.Subject is null ? null : flow.Provider,
+            Subject: flow?.Subject, Email: challenge.Email, Token: challenge.Token);
+        if (!session.SaveFlow(HttpContext, next, challenge.ExpiresAt))
+        {
+            store.CancelEmailChallenge(challenge.Token);
+            return Show(null, "This sign-in expired. Please start again.");
+        }
         return RedirectToPage("/Login");
     }
 
@@ -153,7 +162,7 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         var identity = ExternalSignIn.ReadIdentity(result);
         var flow = session.ReadFlow(HttpContext);
         await HttpContext.SignOutAsync(ExternalSignIn.CookieScheme);
-        if (identity is null || result.Properties is null || !MemberSession.MatchesChallenge(flow, identity, result.Properties))
+        if (identity is null || flow is null || result.Properties is null || !MemberSession.MatchesChallenge(flow, identity, result.Properties))
         {
             return ProviderFailure();
         }
@@ -187,9 +196,9 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         }
         if (signIn.Status == ExternalLoginStatus.EmailProofRequired)
         {
-            session.SaveFlow(HttpContext, new AccountFlow(Provider: identity.Provider, Subject: identity.Subject,
-                Email: AccountStore.NormalizeEmail(identity.Email)));
-            return RedirectToPage("/Login");
+            var pending = new AccountFlow(Provider: identity.Provider, Subject: identity.Subject,
+                Email: AccountStore.NormalizeEmail(identity.Email));
+            return session.SaveFlow(HttpContext, pending, flow.ExpiresAt) ? RedirectToPage("/Login") : ProviderFailure();
         }
         return ProviderFailure();
     }

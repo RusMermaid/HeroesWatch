@@ -67,7 +67,11 @@ class SmtpConnection(socketserver.BaseRequestHandler):
                     message = email.message_from_bytes(body, policy=policy.default)
                     text_part = message.get_body(preferencelist=("plain",))
                     assert text_part is not None
-                    hits = re.findall(r"\b[0-9]{8}\b", text_part.get_content())
+                    text = text_part.get_content()
+                    assert re.search(r"expires in (?:5|five) minutes", text, re.IGNORECASE), (
+                        "Sign-in email must state its five-minute expiry."
+                    )
+                    hits = re.findall(r"\b[0-9]{8}\b", text)
                     assert len(hits) == 1
                     self.server.codes.put((recipient, hits[0]))
                     recipient = None

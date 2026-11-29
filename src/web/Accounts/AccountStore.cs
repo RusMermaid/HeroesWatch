@@ -7,7 +7,6 @@ namespace HeroesWatch.Web.Accounts;
 
 public sealed class AccountStore
 {
-    private const int CodeLifetimeSeconds = 600;
     private const int CodeAttempts = 5;
     private const int ResendSeconds = 60;
     private const int PerAddressHourlyLimit = 5;
@@ -79,6 +78,16 @@ public sealed class AccountStore
             CREATE INDEX IF NOT EXISTS issuance_by_email ON email_issuance(email, issued_at);
             """);
         schema.ExecuteNonQuery();
+        using var version = Command(connection, transaction, "PRAGMA user_version;");
+        if (Convert.ToInt64(version.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
+        {
+            // The first release stored an expiry ten minutes after issuance.
+            using var migrate = Command(connection, transaction, """
+                UPDATE email_challenges SET expires_at = expires_at - 600 + $seconds;
+                PRAGMA user_version = 1;
+                """, ("$seconds", SignInLifetime.Seconds));
+            migrate.ExecuteNonQuery();
+        }
         transaction.Commit();
     }
 
@@ -114,15 +123,18 @@ public sealed class AccountStore
         return string.Concat(local, "@", domain.ToLowerInvariant());
     }
 
-    public EmailChallenge? StartEmailChallenge(string email)
+    public EmailChallenge? StartEmailChallenge(string email, DateTimeOffset? pendingDeadline = null)
     {
         var address = NormalizeEmail(email);
         if (address is null)
             return null;
 
-        var now = clock.GetUtcNow().ToUnixTimeSeconds();
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
+        var now = clock.GetUtcNow().ToUnixTimeSeconds();
+        var expiry = Math.Min(now + SignInLifetime.Seconds, pendingDeadline?.ToUnixTimeSeconds() ?? long.MaxValue);
+        if (expiry <= now)
+            return null;
         using var cleanup = Command(connection, transaction, """
             DELETE FROM email_challenges WHERE expires_at <= $now;
             DELETE FROM email_issuance WHERE issued_at <= $hour_ago;
@@ -150,10 +162,10 @@ public sealed class AccountStore
             INSERT INTO email_challenges (token_hash, code_hash, email, expires_at, attempts_left)
             VALUES ($token_hash, $code_hash, $email, $expiry, $attempts);
             """, ("$email", address), ("$now", now), ("$token_hash", SHA256.HashData(token)),
-            ("$code_hash", DigestCode(token, code)), ("$expiry", now + CodeLifetimeSeconds), ("$attempts", CodeAttempts));
+            ("$code_hash", DigestCode(token, code)), ("$expiry", expiry), ("$attempts", CodeAttempts));
         insert.ExecuteNonQuery();
         transaction.Commit();
-        return new EmailChallenge(Convert.ToHexStringLower(token), code, address);
+        return new EmailChallenge(Convert.ToHexStringLower(token), code, address, DateTimeOffset.FromUnixTimeSeconds(expiry));
     }
 
     public Member? ConsumeEmailChallenge(string token, string code)
