@@ -6,7 +6,7 @@ public sealed record CommunityRosterEntry(string Email, string Handle);
 
 public sealed record CommunityMigration(string Handle);
 
-public sealed record EmailChallenge(string Token, string Code, string Email)
+public sealed record EmailChallenge(string Token, string Code, string Email, DateTimeOffset ExpiresAt)
 {
     public override string ToString() => nameof(EmailChallenge);
 }

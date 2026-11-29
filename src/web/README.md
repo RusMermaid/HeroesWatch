@@ -6,7 +6,7 @@ The Installments rail opens game-specific feeds at `/heroes/1` through `/heroes/
 
 ## Member accounts
 
-Open `/login` to use a configured sign-in method. An email code works once in the requesting browser and expires after ten minutes. Google and Yandex ID can also be linked from the signed-in `/account` page. Members can save a private forum shortcut there and opt in to a matching, moderator-approved Heroes Community profile transfer. The public account privacy page is at `/privacy`.
+Open `/login` to use a configured sign-in method. An email code works once in the requesting browser and expires after five minutes. A Google or Yandex handoff, including any subsequent email proof, shares one five-minute deadline. The member cookie persists across browser restarts and expires after 24 hours without recognised site activity. On `/account`, members can link a provider, save a private forum shortcut, or opt in to a matching, moderator-approved Heroes Community profile transfer. The public account privacy page is at `/privacy`.
 
 Local development uses the operating system's per-user application data directory under `HeroesWatch/accounts`. Set `Accounts__DataDirectory` to an absolute private directory outside `wwwroot` for an isolated test account store. The [deployment guide](deploy/README.md#member-accounts) lists the mail and provider settings.
 

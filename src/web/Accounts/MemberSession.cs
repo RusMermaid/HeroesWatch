@@ -11,18 +11,22 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace HeroesWatch.Web.Accounts;
 
 internal sealed record AccountFlow(string? Nonce = null, string? Provider = null,
-    string? Subject = null, string? Email = null, string? Token = null);
+    string? Subject = null, string? Email = null, string? Token = null)
+{
+    // Restored from the protector's authenticated envelope on every request.
+    internal DateTimeOffset ExpiresAt { get; init; }
+}
 
-public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEnvironment environment)
+public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEnvironment environment, TimeProvider? clock = null)
 {
     internal const string NoticeKey = "HeroesWatch.AccountNotice";
     private const string SessionClaim = "hw:sid";
     private const string NonceProperty = "hw:flow";
     private const string OwnerProperty = "hw:owner";
     private const string SessionProperty = "hw:session";
-    private static readonly TimeSpan FlowLifetime = TimeSpan.FromMinutes(10);
+    private readonly TimeProvider time = clock ?? TimeProvider.System;
     private readonly ITimeLimitedDataProtector flowProtector =
-        protection.CreateProtector("HeroesWatch.AccountFlow.v1").ToTimeLimitedDataProtector();
+        protection.CreateProtector("HeroesWatch.AccountFlow.v2").ToTimeLimitedDataProtector();
 
     internal static string? MemberId(ClaimsPrincipal user) => user.FindFirstValue(ClaimTypes.NameIdentifier);
 
@@ -51,7 +55,10 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
         }
         try
         {
-            return JsonSerializer.Deserialize<AccountFlow>(flowProtector.Unprotect(value, out _));
+            var json = flowProtector.Unprotect(value, out var expiry);
+            if (expiry <= time.GetUtcNow() || JsonSerializer.Deserialize<AccountFlow>(json) is not { } flow)
+                return null;
+            return flow with { ExpiresAt = expiry };
         }
         catch (Exception exception) when (exception is CryptographicException or JsonException or FormatException)
         {
@@ -59,10 +66,17 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
         }
     }
 
-    internal void SaveFlow(HttpContext context, AccountFlow flow)
+    internal bool SaveFlow(HttpContext context, AccountFlow flow, DateTimeOffset expiry)
     {
-        var ticket = flowProtector.Protect(JsonSerializer.Serialize(flow), FlowLifetime);
-        context.Response.Cookies.Append(CookieName(context, "Flow"), ticket, CookieSettings(context, FlowLifetime));
+        var remaining = expiry - time.GetUtcNow();
+        if (remaining <= TimeSpan.Zero || remaining > SignInLifetime.Duration)
+        {
+            ClearFlow(context);
+            return false;
+        }
+        var ticket = flowProtector.Protect(JsonSerializer.Serialize(flow), expiry);
+        context.Response.Cookies.Append(CookieName(context, "Flow"), ticket, CookieSettings(context, remaining));
+        return true;
     }
 
     internal void ClearFlow(HttpContext context) =>
@@ -78,14 +92,22 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
     internal IActionResult ChallengeProvider(HttpContext context, ExternalProvider provider, bool link)
     {
         var nonce = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-        var properties = new AuthenticationProperties { RedirectUri = "/login?handler=ExternalComplete" };
+        var issued = DateTimeOffset.FromUnixTimeSeconds(time.GetUtcNow().ToUnixTimeSeconds());
+        var expiry = issued + SignInLifetime.Duration;
+        var properties = new AuthenticationProperties
+        {
+            RedirectUri = "/login?handler=ExternalComplete",
+            IssuedUtc = issued,
+            ExpiresUtc = expiry,
+            AllowRefresh = false
+        };
         properties.Items[NonceProperty] = nonce;
         if (link)
         {
             properties.Items[OwnerProperty] = MemberId(context.User);
             properties.Items[SessionProperty] = context.User.FindFirstValue(SessionClaim);
         }
-        SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme));
+        SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme), expiry);
         return new ChallengeResult(provider.Scheme, properties);
     }
 
@@ -116,6 +138,6 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
             ],
             CookieAuthenticationDefaults.AuthenticationScheme);
         return context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
-            new ClaimsPrincipal(identity), new AuthenticationProperties { IsPersistent = false });
+            new ClaimsPrincipal(identity), new AuthenticationProperties { IsPersistent = true });
     }
 }

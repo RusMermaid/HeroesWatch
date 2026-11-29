@@ -1,5 +1,6 @@
 using System.Net;
 using HeroesWatch.Web.Accounts;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -47,8 +48,24 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.Cookie.SecurePolicy = dev ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
         options.LoginPath = "/login";
         options.AccessDeniedPath = "/login";
-        options.ExpireTimeSpan = TimeSpan.FromDays(7);
-        options.SlidingExpiration = false;
+        options.ExpireTimeSpan = TimeSpan.FromDays(1);
+        options.SlidingExpiration = true;
+        // Each authenticated page starts a fresh idle window, including tickets from the previous policy.
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            var now = context.Options.TimeProvider!.GetUtcNow();
+            var idleWindow = context.Options.ExpireTimeSpan;
+            if (context.Properties.IssuedUtc is not { } lastActivity || now - lastActivity >= idleWindow)
+            {
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                return;
+            }
+            context.Properties.IssuedUtc = now;
+            context.Properties.ExpiresUtc = now + idleWindow;
+            context.Properties.IsPersistent = true;
+            context.ShouldRenew = true;
+        };
     })
     .AddHeroesWatchExternalSignIn(builder.Configuration);
 builder.Services.AddAuthorization();

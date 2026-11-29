@@ -233,6 +233,13 @@
     border-bottom: 1px solid #b8a586;
 }
 
+.account-option-help {
+    flex-basis: 100%;
+    padding-block: .2rem .5rem;
+    font-size: .9rem;
+    line-height: 1.4;
+}
+
 .account-option-status,
 .account-unavailable,
 .account-footnote {
