@@ -6,7 +6,7 @@ public static partial class EditorialCatalog
     [
         new(
             Slug: "day-of-reckoning-gameplay-showcase",
-            Title: "Day of Reckoning shows Palace and Forge in action",
+            Title: "DoR reveals Palace and Forge",
             Category: "News",
             PublishedOn: new DateOnly(2026, 11, 29),
             Summary: "The Day of Reckoning team released the first gameplay showcase for its Heroes III fan expansion on 21 November. In just under ten minutes we see the Snow Elves at home in Palace and Forge’s army fighting on the polluted Barrens.",
