@@ -1,0 +1,24 @@
+@model IEnumerable<HeroesWatch.Web.Reading.EditorialArticle>
+
+<ul class="editorial-list">
+    @foreach (var article in Model)
+    {
+        <li>
+            <article class="editorial-item">
+                <img class="editorial-thumb" src="@Url.Content("~" + article.Image)" alt=""
+                     width="240" height="135" loading="lazy" decoding="async">
+                <div class="editorial-item-copy">
+                    <p class="editorial-meta">
+                        <span>@article.Category</span>
+                        <span aria-hidden="true">·</span>
+                        <partial name="_EditorialDate" model="article.PublishedOn" />
+                    </p>
+                    <h2 class="editorial-item-title">
+                        <a asp-page="/Article" asp-route-slug="@article.Slug">@article.Title</a>
+                    </h2>
+                    <p class="editorial-summary">@article.Summary</p>
+                </div>
+            </article>
+        </li>
+    }
+</ul>

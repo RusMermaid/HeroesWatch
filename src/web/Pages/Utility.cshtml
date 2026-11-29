@@ -1,0 +1,23 @@
+@page "/{utility}"
+@model HeroesWatch.Web.Pages.UtilityModel
+@{
+    var destination = Model.Destination;
+    ViewData["Title"] = destination.Title;
+}
+
+<h1 class="section-heading">@destination.Title</h1>
+
+@await Html.PartialAsync("_ConstructionNotice", destination.Description)
+
+@if (destination.Slug == "platforms")
+{
+    <section class="reference-intro" aria-labelledby="community-resources-heading">
+        <h2 id="community-resources-heading">Community resources</h2>
+        <ul class="reference-links">
+            <li><a href="https://www.forum.acidcave.net/">Acid Cave forum</a></li>
+            <li><a href="https://heroes.thelazy.net/">Heroes III Wiki</a></li>
+            <li><a href="https://mapy.heroes.net.pl/">Krypta Map</a></li>
+            <li><a href="https://vcmi.eu/">VCMI</a></li>
+        </ul>
+    </section>
+}

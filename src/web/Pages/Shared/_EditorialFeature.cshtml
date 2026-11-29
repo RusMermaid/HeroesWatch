@@ -1,0 +1,76 @@
+@using HeroesWatch.Web.Pages
+@using HeroesWatch.Web.Reading
+@model EditorialArticle
+@{
+    var isHome = ViewContext.RouteData.Values["page"] as string == "/Index";
+    var games = GameVersion.Supported.Where(game => Model.GameCodes.Contains(game.Code, StringComparer.OrdinalIgnoreCase));
+}
+
+<article class="editorial-feature">
+    <nav class="editorial-breadcrumb" aria-label="Story section">
+        <a asp-page="/Index">Home</a>
+        <span aria-hidden="true">›</span>
+        <a class="editorial-kicker" asp-page="/EditorialSection" asp-route-section="@Model.Category.ToLowerInvariant()">@Model.Category</a>
+    </nav>
+    <h1 class="editorial-title">
+        @if (isHome)
+        {
+            <a asp-page="/Article" asp-route-slug="@Model.Slug">@Model.Title</a>
+        }
+        else
+        {
+            @Model.Title
+        }
+    </h1>
+    <p class="editorial-meta">
+        <span>By Heroes Watch</span>
+        <span aria-hidden="true">·</span>
+        <partial name="_EditorialDate" model="Model.PublishedOn" />
+        @foreach (var game in games)
+        {
+            <span aria-hidden="true">·</span>
+            <a asp-page="/Heroes" asp-route-version="@game.Number">@game.Label</a>
+        }
+    </p>
+
+    @if (Model.Videos is { Count: > 0 } videos)
+    {
+        var video = videos[0];
+        <partial name="_EditorialVideo" model="(video, video.Poster ?? Model.Image, Model.ImageAlt, true)" />
+    }
+    else
+    {
+        <figure class="editorial-media">
+            <img class="editorial-image" src="@Url.Content("~" + Model.Image)" alt="@Model.ImageAlt"
+                 width="1280" height="720" fetchpriority="high" decoding="async">
+        </figure>
+    }
+
+    <div class="editorial-copy">
+        <p class="editorial-summary">@Model.Summary</p>
+        <div class="editorial-body">
+            @foreach (var paragraph in Model.Paragraphs)
+            {
+                <p>
+                    @paragraph.Text
+                    @if (paragraph.Link is { } link)
+                    {
+                        <a href="@link.Url">@link.Label</a>@paragraph.Continuation
+                    }
+                </p>
+            }
+        </div>
+        @if (!string.IsNullOrWhiteSpace(Model.SourceUrl) && !string.IsNullOrWhiteSpace(Model.SourceLabel))
+        {
+            <p class="editorial-source"><span>Source</span> <a href="@Model.SourceUrl">@Model.SourceLabel</a></p>
+        }
+    </div>
+
+    @if (Model.Videos is { Count: > 1 } allVideos)
+    {
+        @foreach (var video in allVideos.Skip(1))
+        {
+            <partial name="_EditorialVideo" model="(video, video.Poster, string.Empty, false)" />
+        }
+    }
+</article>

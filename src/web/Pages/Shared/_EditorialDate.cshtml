@@ -1,0 +1,4 @@
+@using System.Globalization
+@model DateOnly
+
+<time datetime="@Model.ToString("O")">@Model.ToString("d MMMM yyyy", CultureInfo.InvariantCulture)</time>

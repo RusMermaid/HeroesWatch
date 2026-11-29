@@ -1,0 +1,15 @@
+@page "/{section:regex(^(lore|media)$)}/{topic}"
+@model HeroesWatch.Web.Pages.ReferenceModel
+@{
+    ViewData["Title"] = Model.Entry.Title;
+}
+
+<h1 class="section-heading">@Model.Entry.Title</h1>
+
+<p class="reference-intro">@Model.Entry.Description</p>
+<p class="reference-empty">No entries have been published in this section yet.</p>
+
+@if (Model.IsLore)
+{
+    <p><a asp-page="/Lore">Worlds &amp; Lore overview</a></p>
+}

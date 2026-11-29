@@ -1,0 +1,27 @@
+@using HeroesWatch.Web.Pages
+@{
+    var currentPage = ViewContext.RouteData.Values["page"] as string;
+    var currentUtility = ViewContext.RouteData.Values["utility"] as string;
+    var icons = Url.Content("~/images/utility.svg");
+}
+
+<nav class="utility-nav" aria-label="Site information">
+    <a asp-page="/About" aria-current="@(currentPage == "/About" ? "page" : null)">
+        <svg class="utility-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="@(icons)#about"></use></svg>
+        <span>About Us</span>
+    </a>
+    @foreach (var destination in UtilityModel.Destinations)
+    {
+        <a asp-page="/Utility" asp-route-utility="@destination.Slug"
+           aria-current="@(UtilityModel.IsCurrent(destination, currentUtility) ? "page" : null)">
+            <svg class="utility-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="@(icons)#@destination.Slug"></use></svg>
+            <span>
+                @destination.Title
+                @if (destination.Slug == "messenger")
+                {
+                    <small>(planned)</small>
+                }
+            </span>
+        </a>
+    }
+</nav>

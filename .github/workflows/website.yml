@@ -36,3 +36,13 @@ jobs:
         run: dotnet publish src/web/HeroesWatch.Web.csproj --configuration Release --no-build --no-self-contained --output "${{ runner.temp }}/heroeswatch-web"
       - name: Check published site navigation
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} src/web/tests/game_navigation.py "${{ runner.temp }}/heroeswatch-web"
+      - name: Install browser test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "${{ runner.temp }}/heroeswatch-tests"
+          "${{ runner.temp }}/heroeswatch-tests/bin/python" -m pip install playwright==1.65.2
+          "${{ runner.temp }}/heroeswatch-tests/bin/python" -m playwright install --with-deps --only-shell chromium
+      - name: Exercise the published site in Chromium
+        if: runner.os == 'Linux'
+        run: |
+          "${{ runner.temp }}/heroeswatch-tests/bin/python" src/web/tests/browser_checks.py "${{ runner.temp }}/heroeswatch-web"

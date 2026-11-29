@@ -1,8 +1,8 @@
 # Heroes Watch website
 
-Heroes Watch is a C# ASP.NET Core Razor Pages fan portal. News (`/`) shows all published articles. The Heroes menu opens a game-specific feed at `/heroes/1` through `/heroes/8`. The menu displays Heroes I–VII and Olden Era. The eighth entry uses the catalog code `HOMM8` and the route `/heroes/8`. Lore and About have dedicated routes at `/lore` and `/about`.
+Heroes Watch is a C# ASP.NET Core Razor Pages fan portal. Latest (`/`) opens with the newest published story. The masthead features up to five recent stories from the editorial catalog in `Reading/`. Each article has a permanent address under `/articles/`. News, Reviews, Features, Guides and Downloads have separate feeds.
 
-Discussion categories are listed at `/boards`. The side panels link to these boards and to community resources. Empty news and board pages show a construction notice. `/healthz` returns `Healthy`.
+The Installments rail opens game-specific feeds at `/heroes/1` through `/heroes/8`. Olden Era uses the catalog code `HOMM8` and the route `/heroes/8`. Worlds & Lore opens at `/lore` and discussion categories at `/boards`. Other Platforms (`/platforms`) lists community resources. Unfinished services have individual status pages. `/healthz` returns `Healthy`.
 
 ## Remote development in Rider
 

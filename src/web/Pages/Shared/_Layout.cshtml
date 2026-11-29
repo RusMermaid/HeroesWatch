@@ -1,48 +1,85 @@
-@using HeroesWatch.Web.Pages
+@using HeroesWatch.Web.Reading
 @{
     var currentPage = ViewContext.RouteData.Values["page"] as string;
-    var isGamePage = currentPage == "/Heroes";
-    var selectedGame = (ViewData.Model as IndexModel)?.SelectedGame;
+    var section = ViewData["EditorialSection"] as string;
+    var stories = EditorialCatalog.Recent.Take(5).ToArray();
 }
 <!doctype html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#142638">
     <title>@ViewData["Title"] | Heroes Watch</title>
+    <link rel="icon" href="~/favicon.ico" asp-append-version="true">
+    <link rel="preload" href="~/fonts/cinzel-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="~/css/site.css" asp-append-version="true">
     <script src="~/js/navigation.js" asp-append-version="true" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
     <div class="site-frame">
-        <header class="masthead">
-            <a class="wordmark" asp-page="/Index">
-                <span class="wordmark-seal" aria-hidden="true"></span>
-                <span class="greeting">Hello</span>
-                <span class="site-name">Heroes Watch</span>
-            </a>
+        <header class="site-header">
+            <partial name="_UtilityNav" />
+            <div class="masthead">
+                <a class="wordmark" asp-page="/Index" aria-label="Heroes Watch home">
+                    <span class="brand-crest" aria-hidden="true"><span class="brand-emblem"></span></span>
+                    <span class="site-name">Heroes Watch</span>
+                    <span class="brand-tagline">A Compendium of the Might &amp; Magic Worlds</span>
+                </a>
+                @if (stories.Length > 0)
+                {
+                    <section class="recent-stories" aria-label="Recent articles"
+                             aria-roledescription="@(stories.Length > 1 ? "carousel" : null)" data-carousel>
+                        <div class="carousel-slides">
+                            @for (var index = 0; index < stories.Length; index++)
+                            {
+                                var story = stories[index];
+                                <div class="carousel-slide" id="recent-@(index + 1)" data-slide hidden="@(index != 0)">
+                                    <a class="recent-link" asp-page="/Article" asp-route-slug="@story.Slug">
+                                        <img class="recent-image" src="@Url.Content("~" + story.Image)" width="320" height="180"
+                                             alt="" decoding="async" loading="@(index == 0 ? null : "lazy")">
+                                        <span class="recent-copy">
+                                            <span class="recent-label">Recent article</span>
+                                            <strong class="recent-title" data-slide-title>@story.Title</strong>
+                                        </span>
+                                    </a>
+                                </div>
+                            }
+                        </div>
+                        @if (stories.Length > 1)
+                        {
+                            <div class="carousel-controls" data-carousel-controls hidden>
+                                <button type="button" data-toggle aria-label="Pause automatic rotation">Pause</button>
+                                <button type="button" data-previous aria-label="Previous article">‹</button>
+                                @for (var index = 0; index < stories.Length; index++)
+                                {
+                                    <button type="button" data-dot aria-label="Show @stories[index].Title"
+                                            aria-controls="recent-@(index + 1)" aria-current="@(index == 0 ? "true" : null)"></button>
+                                }
+                                <button type="button" data-next aria-label="Next article">›</button>
+                            </div>
+                            <span class="sr-only" data-carousel-status role="status" aria-atomic="true"></span>
+                        }
+                    </section>
+                }
+            </div>
+            <nav class="primary-nav editorial-nav" aria-label="Editorial sections">
+                <a asp-page="/Index" aria-current="@(currentPage == "/Index" ? "page" : null)">Latest</a>
+                @foreach (var category in EditorialCatalog.Categories)
+                {
+                    var isSection = category == section;
+                    <a asp-page="/EditorialSection" asp-route-section="@category.ToLowerInvariant()"
+                       aria-current="@(isSection ? (currentPage == "/Article" ? "location" : "page") : null)">@category</a>
+                }
+            </nav>
         </header>
-
-        <nav class="primary-nav" aria-label="Main navigation">
-            <a class="tab" asp-page="/Index" aria-current="@(currentPage == "/Index" ? "page" : null)"><span>News</span></a>
-            <details class="heroes-menu">
-                <summary class="@(isGamePage ? "tab is-current" : "tab")"><span>Heroes</span></summary>
-                <div class="version-menu" role="group" aria-label="Game version">
-                    <a class="game-link" asp-page="/Index" aria-current="@(currentPage == "/Index" ? "page" : null)"><span>All</span></a>
-                    @foreach (var game in GameVersion.Supported)
-                    {
-                        <a class="game-link" asp-page="/Heroes" asp-route-version="@game.Number"
-                           aria-current="@(game == selectedGame ? "page" : null)"><span>@game.Label</span></a>
-                    }
-                </div>
-            </details>
-            <a class="tab" asp-page="/Lore" aria-current="@(currentPage == "/Lore" ? "page" : null)"><span>Lore</span></a>
-            <a class="tab" asp-page="/About" aria-current="@(currentPage == "/About" ? "page" : null)"><span>About</span></a>
+        <nav class="mobile-jumps" aria-label="Jump to a directory">
+            <a href="#installments">Installments &amp; media</a>
+            <a href="#concepts">Lore &amp; boards</a>
         </nav>
-
         <div class="portal-body">
-            <main id="main-content" tabindex="-1">
+            <main id="main-content" class="paper-panel" tabindex="-1">
                 @RenderBody()
             </main>
             <partial name="_BoardRail" />

@@ -1,8 +1,22 @@
 @page "/lore"
+@using HeroesWatch.Web.Pages
 @{
-    ViewData["Title"] = "Lore";
+    ViewData["Title"] = "Worlds & Lore";
 }
 
-<h1 class="section-heading">Lore</h1>
+<h1 class="section-heading">Worlds &amp; Lore</h1>
 
-@await Html.PartialAsync("_ConstructionNotice", "The stories, worlds and characters of the Heroes series will be collected here.")
+<p class="reference-intro">Explore the settings, factions, heroes, creatures, and artifacts of Heroes of Might and Magic.</p>
+
+<figure class="reference-art">
+    <img src="~/images/hwwoam-atlas.webp" asp-append-version="true" width="1536" height="576"
+         alt="An illustrated atlas of a fantasy coastline, islands, and mountains.">
+    <figcaption>Editorial illustration for Heroes Watch.</figcaption>
+</figure>
+
+<ul class="reference-links">
+    @foreach (var concept in ReferenceCatalog.Concepts)
+    {
+        <li><a asp-page="/Reference" asp-route-section="lore" asp-route-topic="@concept.Slug">@concept.Title</a></li>
+    }
+</ul>
