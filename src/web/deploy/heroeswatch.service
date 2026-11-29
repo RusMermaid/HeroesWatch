@@ -11,7 +11,10 @@ Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
 Environment=ASPNETCORE_ENVIRONMENT=Production
 Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
 Environment=DOTNET_NOLOGO=true
+Environment=Accounts__DataDirectory=/var/lib/heroeswatch/accounts
+EnvironmentFile=-/etc/heroeswatch/accounts.env
 StateDirectory=heroeswatch
+StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

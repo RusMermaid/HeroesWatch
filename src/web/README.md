@@ -4,6 +4,12 @@ Heroes Watch is a C# ASP.NET Core Razor Pages fan portal. Latest (`/`) opens wit
 
 The Installments rail opens game-specific feeds at `/heroes/1` through `/heroes/8`. Olden Era uses the catalog code `HOMM8` and the route `/heroes/8`. Worlds & Lore opens at `/lore` and discussion categories at `/boards`. Other Platforms (`/platforms`) lists community resources. Unfinished services have individual status pages. `/healthz` returns `Healthy`.
 
+## Member accounts
+
+Open `/login` to use a configured sign-in method. An email code works once in the requesting browser and expires after ten minutes. Google and Yandex ID can also be linked from the signed-in `/account` page. Members can save a private forum shortcut there and opt in to a matching, moderator-approved Heroes Community profile transfer. The public account privacy page is at `/privacy`.
+
+Local development uses the operating system's per-user application data directory under `HeroesWatch/accounts`. Set `Accounts__DataDirectory` to an absolute private directory outside `wwwroot` for an isolated test account store. The [deployment guide](deploy/README.md#member-accounts) lists the mail and provider settings.
+
 ## Remote development in Rider
 
 Use Rider Remote Development over SSH with the development account on the VPS. Open `/srv/heroeswatch/source/src/web/HeroesWatch.sln`. Source files and builds stay on the VPS; use Rider Commit, Push and Pull with the existing GitHub origin. GitHub Desktop and other contributors can pull the same branch normally.
@@ -14,7 +20,7 @@ Run development previews on loopback port 5081, separate from the production ser
 
 Open `src/web/HeroesWatch.sln` in JetBrains Rider, select the .NET 10 SDK, and run the **HeroesWatch** launch profile. The local address is `http://localhost:5081`.
 
-The project targets ordinary `net10.0` with no operating-system suffix, runtime identifier, or native dependencies. It supports macOS, Linux, and Windows with the .NET 10 SDK. Website files use UTF-8; `.editorconfig` records that setting.
+The project targets portable `net10.0`, leaves the runtime identifier unset, and builds on macOS, Linux and Windows with the .NET 10 SDK. The SQLite NuGet package supplies the native library for each supported platform. Publish the application with its complete `runtimes/` directory. The project's `.editorconfig` specifies UTF-8 for website files.
 
 From this directory:
 

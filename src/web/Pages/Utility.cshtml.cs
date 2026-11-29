@@ -5,20 +5,21 @@ namespace HeroesWatch.Web.Pages;
 
 public sealed class UtilityModel : PageModel
 {
-    public static IReadOnlyList<UtilityDestination> Destinations { get; } =
+    public static IReadOnlyList<UtilityDestination> Navigation { get; } =
     [
+        new("about", "About Us", Page: "/About"),
         new("contact", "Contact Us", "Contact details for Heroes Watch are pending."),
         new("platforms", "Other Platforms", "Official Heroes Watch social profiles are pending."),
         new("donations", "Donations", "Donation setup is pending."),
-        new("login", "Login", "Account sign-in is pending."),
-        new("messenger", "Messenger", "Site messaging is planned for a future release.")
+        new("login", "Login", Page: "/Login"),
+        new("messenger", "Messenger", "Site messaging is planned for a future release.", Note: "(planned)")
     ];
 
     public UtilityDestination Destination { get; private set; } = null!;
 
     public IActionResult OnGet([FromRoute] string utility)
     {
-        var destination = Destinations.FirstOrDefault(entry => IsCurrent(entry, utility));
+        var destination = Navigation.FirstOrDefault(entry => entry.Description is not null && entry.MatchesUtility(utility));
         if (destination is null)
         {
             return NotFound();
@@ -28,8 +29,10 @@ public sealed class UtilityModel : PageModel
         return Page();
     }
 
-    public static bool IsCurrent(UtilityDestination destination, string? slug) =>
-        string.Equals(destination.Slug, slug, StringComparison.OrdinalIgnoreCase);
-
-    public sealed record UtilityDestination(string Slug, string Title, string Description);
+    public sealed record UtilityDestination(
+        string Slug, string Title, string? Description = null, string Page = "/Utility", string? Note = null)
+    {
+        public bool MatchesUtility(string? slug) =>
+            Page == "/Utility" && string.Equals(Slug, slug, StringComparison.OrdinalIgnoreCase);
+    }
 }

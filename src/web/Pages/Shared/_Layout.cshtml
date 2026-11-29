@@ -14,6 +14,7 @@
     <link rel="icon" href="~/favicon.ico" asp-append-version="true">
     <link rel="preload" href="~/fonts/cinzel-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="~/css/site.css" asp-append-version="true">
+    @await RenderSectionAsync("Head", required: false)
     <script src="~/js/navigation.js" asp-append-version="true" defer></script>
 </head>
 <body>
@@ -92,6 +93,9 @@
             <partial name="_BoardRail" />
             <partial name="_CommunityRail" />
         </div>
+        <footer class="site-footer">
+            <a asp-page="/Privacy">Privacy and account data</a>
+        </footer>
     </div>
 </body>
 </html>

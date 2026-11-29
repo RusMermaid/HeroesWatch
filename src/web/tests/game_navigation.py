@@ -1,6 +1,7 @@
 """Check links and article markup in published Heroes Watch pages."""
 
 import argparse
+import os
 import re
 import subprocess
 import tempfile
@@ -162,8 +163,8 @@ def check_navigation(base_url):
         for heading, path in regions.items():
             if path == "/":
                 continue
-            notice = regions is BOARDS or (regions is UTILITY and path != "/about")
-            page = visit(path, heading, notice)
+            notice = regions is BOARDS or (regions is UTILITY and path not in ("/about", "/login"))
+            page = visit(path, None if path == "/login" else heading, notice)
             current = [el for el in page.select("a")
                        if el.attrs.get("href") == path and el.attrs.get("aria-current") == "page"]
             expect(bool(current), True, f"{path} current marquee, section, or rail link")
@@ -234,17 +235,24 @@ def listening_url(server, log):
 
 
 @contextmanager
-def site_url(args):
+def site_url(args, *, extra_environment=None, data_directory=None):
     if args.base_url:
         yield args.base_url.rstrip("/")
         return
     with tempfile.TemporaryDirectory() as temp:
         log = Path(temp) / "kestrel.log"
+        environment = {
+            name: value for name, value in os.environ.items()
+            if not name.casefold().replace("__", ":").startswith(("accounts:", "authentication:"))
+        }
+        if extra_environment:
+            environment.update(extra_environment)
+        environment["Accounts__DataDirectory"] = str(data_directory or Path(temp) / "accounts")
         with log.open("wb") as output:
             server = subprocess.Popen(
                 ["dotnet", "HeroesWatch.Web.dll", "--urls", "http://127.0.0.1:0",
                  "--Logging:LogLevel:Microsoft.Hosting.Lifetime=Information"],
-                cwd=Path(args.published).resolve(), stdout=output, stderr=subprocess.STDOUT,
+                cwd=Path(args.published).resolve(), env=environment, stdout=output, stderr=subprocess.STDOUT,
             )
             try:
                 yield listening_url(server, log)

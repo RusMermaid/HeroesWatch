@@ -1,0 +1,108 @@
+@page "/account"
+@model HeroesWatch.Web.Pages.AccountModel
+@{
+    ViewData["Title"] = "Account";
+    var providers = new[] { (Name: "Google", Enabled: Model.GoogleEnabled), (Name: "Yandex", Enabled: Model.YandexEnabled) };
+}
+
+@section Head {
+    <link rel="stylesheet" href="~/css/accounts.css" asp-append-version="true">
+}
+
+<div class="account-page">
+    <h1 class="section-heading">Account</h1>
+
+    @if (Model.Message is { Length: > 0 } message)
+    {
+        <p class="account-message" role="status">@message</p>
+    }
+
+    <dl class="account-summary">
+        <dt>Verified email</dt>
+        <dd class="account-address">@Model.Email</dd>
+    </dl>
+
+    <div class="account-grid">
+        <section class="account-panel" aria-labelledby="sign-in-methods-heading">
+            <h2 id="sign-in-methods-heading">Sign-in methods</h2>
+            <ul class="account-options">
+                @foreach (var provider in providers)
+                {
+                    var linked = Model.LinkedProviders.Contains(provider.Name);
+                    var providerName = provider.Name == "Yandex" ? "Yandex ID" : provider.Name;
+                    <li class="account-option">
+                        <span class="account-provider-name">
+                            @if (provider.Name == "Yandex")
+                            {
+                                <partial name="_YandexIdMark" />
+                            }
+                            @providerName
+                        </span>
+                        @if (linked)
+                        {
+                            <span class="account-option-status">Linked</span>
+                        }
+                        else if (provider.Enabled)
+                        {
+                            <form method="post" asp-page-handler="LinkProvider">
+                                <input type="hidden" name="provider" value="@provider.Name">
+                                <button class="account-text-button" type="submit">Link @providerName</button>
+                            </form>
+                        }
+                        else
+                        {
+                            <span class="account-option-status">Setup pending</span>
+                        }
+                    </li>
+                }
+            </ul>
+        </section>
+
+        <section class="account-panel" aria-labelledby="community-heading">
+            <h2 id="community-heading"><partial name="_CommunityBrand" /></h2>
+            @if (Model.CommunityHandle is { Length: > 0 } handle)
+            {
+                var profileUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}";
+                <p>Linked forum profile <a href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
+            }
+            else if (Model.AvailableCommunityHandle is { Length: > 0 } availableHandle)
+            {
+                <p>Heroes Community approved the profile <strong>@availableHandle</strong> for this email address.</p>
+                <form method="post" asp-page-handler="ClaimCommunity">
+                    <button class="account-action" type="submit">Link forum profile</button>
+                </form>
+            }
+            else
+            {
+                <p>Forum profile transfers are available once Heroes Community approves the profile for this email address.</p>
+            }
+
+            <div class="account-bookmark">
+                <h3>Private forum shortcut</h3>
+                @if (Model.SavedCommunityHandle is { Length: > 0 } savedHandle)
+                {
+                    var savedUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(savedHandle)}";
+                    <p>Saved profile (unverified) <a href="@savedUrl" rel="noreferrer" referrerpolicy="no-referrer">@savedHandle</a>.</p>
+                }
+                <form method="post" asp-page-handler="SaveCommunityProfile" class="account-form">
+                    <label asp-for="CommunityProfile">Forum username or profile link</label>
+                    <input asp-for="CommunityProfile" type="text" spellcheck="false" autocapitalize="none"
+                           autocomplete="off" maxlength="512" aria-describedby="forum-profile-hint">
+                    <p class="account-option-status" id="forum-profile-hint">This shortcut is visible only to you. Leave it blank and save to remove it.</p>
+                    <button class="account-action" type="submit">Save shortcut</button>
+                </form>
+                @if (Model.CommunityHandle is not null || Model.SavedCommunityHandle is not null)
+                {
+                    <p class="account-option-status account-forum-note">Profile links go to Heroes Community’s HTTP site.</p>
+                }
+            </div>
+        </section>
+    </div>
+
+    <div class="account-footer">
+        <form method="post" asp-page-handler="Logout">
+            <button class="account-text-button" type="submit">Sign out</button>
+        </form>
+        <a asp-page="/Privacy">Privacy and account data</a>
+    </div>
+</div>

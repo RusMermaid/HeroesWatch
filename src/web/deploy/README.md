@@ -4,6 +4,36 @@ The application runs as `heroeswatch.service` on the existing Ubuntu server. `sy
 
 Published files are stored under `/opt/heroeswatch/releases/`; `/opt/heroeswatch/current` selects the active release. The service unit is `/etc/systemd/system/heroeswatch.service` and the nginx site is `/etc/nginx/sites-available/heroeswatch`.
 
+## Member accounts
+
+The service keeps the member database at `/var/lib/heroeswatch/accounts/accounts.sqlite3` and ASP.NET Core data-protection keys in the sibling `keys/` directory. Both belong to the service's private systemd state and survive a change of release. The game database remains separate. Use SQLite's backup facility for the live database and protect backups of the keys and database.
+
+The unit reads the optional root-owned file `/etc/heroeswatch/accounts.env` (mode `0600`). Supply systemd environment assignments there, then restart `heroeswatch.service` to apply changes. Provider consoles can use `https://heroeswatch.net/privacy` for the public account privacy page.
+
+| Sign-in method | Private environment settings | Provider configuration |
+| --- | --- | --- |
+| Google | `Authentication__Google__ClientId`, `Authentication__Google__ClientSecret` | Register a web client with the exact redirect URI `https://heroeswatch.net/signin-google`. The app requests `openid` and `email`. |
+| Yandex ID | `Authentication__Yandex__ClientId`, `Authentication__Yandex__ClientSecret` | Register the exact redirect URI `https://heroeswatch.net/signin-yandex` and grant the email permission `login:email`. |
+| Email code | `Accounts__Mail__Host`, `Accounts__Mail__Port`, `Accounts__Mail__FromAddress`, `Accounts__Mail__Username`, `Accounts__Mail__Password` | Use an authenticated SMTP relay with STARTTLS on port `587` and a sender address authorised by the relay. Email delivery also supports mailbox checks when linking a new provider identity. |
+
+### Import an approved Heroes Community roster
+
+Use only opt-in entries supplied or approved by Heroes Community moderators. The input is a UTF-8 JSON array such as `[{"email":"member@example.invalid","handle":"ExampleMember"}]`. Each row accepts exactly these two strings. The importer supports up to 4 MiB and 20,000 entries per run.
+
+Run the following from a root shell on the VPS, replacing the input path with the private approved file. Stdin gives the transient service the roster while letting the operator keep the file root-readable only. The service shares the website's dynamic user and state directory.
+
+```sh
+systemd-run --quiet --wait --pipe --collect \
+  --property=User=heroeswatch --property=DynamicUser=yes \
+  --property=StateDirectory=heroeswatch --property=StateDirectoryMode=0700 \
+  --property=UMask=0077 --property=WorkingDirectory=/opt/heroeswatch/current \
+  --setenv=Accounts__DataDirectory=/var/lib/heroeswatch/accounts \
+  /usr/bin/dotnet HeroesWatch.Web.dll accounts import-community --input - \
+  < /absolute/path/to/approved.json
+```
+
+The command prints the count of new entries. Importing the same roster again adds zero. A conflicting or invalid entry rejects the batch. The member can claim the approved handle from `/account` after signing in with the matching verified email address.
+
 ## Existing shared services
 
 Xray already owns public port 443 for VPN traffic. Do not replace that listener or its client configuration. The website HTTPS path is domain SNI -> Xray TLS -> nginx on `127.0.0.1:18081` -> ASP.NET Core on `127.0.0.1:5080`. The existing IP certificate stays first and the existing download fallback stays on port 18080.
