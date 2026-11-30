@@ -14,18 +14,17 @@ public sealed record MemberReputation(long LocalPoints, string? FollowedHandle, 
     private const int LocalTierLimit = 5;
     private const int FounderStars = 117;
 
-    public int Stars
-    {
-        get
-        {
-            if (IsFounder)
-                return FounderStars;
+    public int Stars => CalculateStars(LocalPoints, Forum?.RedStars, IsFounder);
 
-            var baseline = Math.Clamp(Forum?.RedStars ?? StartingStars, 0, FounderStars - 1);
-            var ceiling = Math.Max(baseline, LocalTierLimit);
-            // Bound the signed adjustment before adding it to avoid overflowing on large award totals.
-            return baseline + (int)Math.Clamp(LocalPoints, -baseline, ceiling - baseline);
-        }
+    internal static int CalculateStars(long localPoints, int? forumStars, bool isFounder)
+    {
+        if (isFounder)
+            return FounderStars;
+
+        var baseline = Math.Clamp(forumStars ?? StartingStars, 0, FounderStars - 1);
+        var ceiling = Math.Max(baseline, LocalTierLimit);
+        // Bound the signed adjustment before adding it to avoid overflowing on large award totals.
+        return baseline + (int)Math.Clamp(localPoints, -baseline, ceiling - baseline);
     }
 
     public long? TotalPoints => FollowedHandle is null ? LocalPoints

@@ -157,22 +157,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.utility-reputation {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: .13rem;
-    padding: .12rem .26rem;
-    border: 1px solid #9cabba;
-    border-radius: .16rem;
-    background: #d6e1e9;
-    color: #182f4d;
-    font-size: .74em;
-    font-weight: 700;
-    font-variant-numeric: lining-nums tabular-nums;
-    line-height: 1;
-    white-space: nowrap;
-}
 .utility-icon { flex: 0 0 auto; width: 1.05em; height: 1.05em; }
 .reputation-star {
     display: block;
@@ -457,6 +441,45 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     padding: clamp(1.05rem, 1.9vw, 2.4rem);
     scroll-margin-top: .6rem;
 }
+.hero-profile .section-heading {
+    overflow-wrap: anywhere;
+}
+
+.hero-profile-reputation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .25rem 1rem;
+    max-width: 19rem;
+    margin-block: 1rem .65rem;
+    padding-block: .67rem;
+    border-block: 1px solid #b8a586;
+    color: #1b375c;
+}
+
+.hero-profile-reputation h2,
+.hero-profile-reputation-count {
+    margin: 0;
+    font: 700 1.25rem/1.2 var(--display);
+}
+
+.hero-profile-reputation-value {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+}
+
+.hero-profile-reputation-count {
+    font-variant-numeric: lining-nums tabular-nums;
+}
+
+.hero-profile-settings {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+}
+
 .rail { display: grid; min-width: 0; gap: .8rem; scroll-margin-top: .6rem; }
 .installments-rail { grid-area: installments; }
 .concepts-rail { grid-area: concepts; }
@@ -813,7 +836,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     .editorial-meta [aria-hidden="true"] { display: none; }
     .editorial-meta > time { padding-inline-start: .5rem; border-inline-start: 1px solid #a5977e; }
     .utility-nav a { gap: .24rem; font-size: .75rem; }
-    .utility-nav .member-link:has(.utility-reputation) { gap: .15rem; padding-inline: .39rem; }
     .utility-nav a[href$="/platforms"] > span { width: min-content; }
     .utility-icon { width: .98em; height: .98em; }
     .portal-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "installments" "concepts"; padding-inline: .48rem; }
@@ -821,10 +843,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     .rail-links a { min-height: 2.6rem; }
     .editorial-breadcrumb { padding-bottom: .45rem; }
     .editorial-title, .section-heading, .editorial-feed-title { font-size: clamp(1.65rem, 7vw, 2rem); }
-}
-@media (max-width: 22rem) {
-    .utility-nav .member-link:has(.utility-reputation) { flex-direction: column; }
-    .utility-nav .utility-nickname { max-width: 100%; }
 }
 @media (pointer: coarse) {
     :is(.utility-nav a, .primary-nav > a, .mobile-jumps a, .carousel-controls button, .video-external, .video-fullscreen) { min-height: 2.75rem; }

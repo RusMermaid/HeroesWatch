@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 ARTICLE = "/articles/day-of-reckoning-gameplay-showcase"
@@ -139,6 +139,20 @@ def check_navigation(base_url):
         return page
 
     home = visit("/")
+    css = next(el.attrs["href"] for el in home.select("link") if "/css/site.css?v=" in el.attrs.get("href", ""))
+    with urlopen(Request(base_url + css, headers={"Accept-Encoding": "gzip"}), timeout=10) as asset:
+        expect("immutable" in asset.headers.get("Cache-Control", ""), True, "versioned stylesheet cache")
+        expect(asset.headers.get("Content-Encoding"), "gzip", "stylesheet transfer compression")
+    with urlopen(base_url + css.split("?")[0], timeout=10) as unversioned:
+        expect("immutable" in unversioned.headers.get("Cache-Control", ""), False, "unversioned asset can refresh")
+    if any(link.attrs.get("href") == ARTICLE for link in home.select(".recent-link")):
+        thumbnail = next(image.attrs["src"] for image in home.select(".recent-image")
+                         if image.attrs.get("src", "").split("?")[0] == "/images/hwwoam-reckoning-thumb.webp")
+        full_poster = Request(base_url + "/images/hwwoam-reckoning.webp", method="HEAD")
+        with urlopen(full_poster, timeout=10) as poster, urlopen(base_url + thumbnail, timeout=10) as cover:
+            expect(cover.headers.get_content_type(), "image/webp", "recent article thumbnail type")
+            expect(len(cover.read()) < int(poster.headers["Content-Length"]), True, "compact showcase thumbnail")
+
     icons = [link.attrs["href"] for link in home.select("link") if link.attrs.get("rel") == "icon"]
     expect(len(icons), 1, "site icon link")
     with urlopen(base_url + icons[0], timeout=10) as response:

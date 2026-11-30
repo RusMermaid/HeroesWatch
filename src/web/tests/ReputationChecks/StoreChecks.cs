@@ -17,6 +17,7 @@ internal static class StoreChecks
         Expect(store.GetReputation(member.Id) is { LocalPoints: 0, TotalPoints: 0, FollowedHandle: null, Stars: 2, IsFounder: false },
             "A new account starts with two reputation stars, zero local points and no external source.");
         CheckStarProgression();
+        CheckPermanentProfileHandles(store);
         Expect(!store.SetReputationFollow(member.Id, "Unselected Profile"),
             "The member must select their existing shortcut or approved profile before following.");
 
@@ -67,6 +68,36 @@ internal static class StoreChecks
             "Switching profile does not evade the existing account refresh cooldown.");
         Expect(restarted.SetReputationFollow(member.Id, null) && restarted.SetReputationFollow(member.Id, null),
             "Withdrawal is safe to repeat.");
+    }
+
+    private static void CheckPermanentProfileHandles(AccountStore store)
+    {
+        var original = AddMember(store, "public-owner@example.test");
+        var second = AddMember(store, "public-peer@example.test");
+        var generated = store.GetPublicProfileForMember(original.Id) ?? throw new InvalidOperationException("Missing profile.");
+        Expect(generated.Handle != original.Id && !generated.DisplayName.Contains('@') &&
+            store.GetPublicProfileByHandle(generated.Handle) == generated,
+            "A new account has a distinct public identifier before it chooses a nickname.");
+        Expect(store.SetNickname(original.Id, "HarbourGuide") == NicknameResult.Saved &&
+            store.SetNickname(original.Id, "MeadowGuide") == NicknameResult.Saved, "The owner can rename the profile.");
+        var renamed = store.GetPublicProfileByHandle("harbourguide");
+        Expect(renamed is { Handle: "MeadowGuide" } && store.GetPublicProfileByHandle(generated.Handle) == renamed,
+            "The generated URL and old vanity spelling resolve to the new canonical name.");
+        var secondGenerated = store.GetPublicProfileForMember(second.Id)!;
+        Expect(store.SetNickname(second.Id, "HarbourGuide") == NicknameResult.Saved, "The old display name can be reused.");
+        Expect(store.GetPublicProfileByHandle("HarbourGuide") == renamed &&
+            store.GetPublicProfileForMember(second.Id) == (secondGenerated with { DisplayName = "HarbourGuide" }),
+            "Reusing a display name retains the second member's safe URL and cannot take over the original.");
+        Expect(store.SetNickname(original.Id, "lookout@example.test") == NicknameResult.Saved &&
+            store.GetPublicProfileForMember(original.Id) == generated && store.GetPublicProfileByHandle("lookout@example.test") is null,
+            "An email-shaped nickname cannot leak through public names, handles or aliases.");
+
+        var late = AddMember(store, "late-approval@example.test");
+        var initial = store.GetPublicProfileForMember(late.Id)!;
+        store.ImportCommunityRoster([new(late.Email, "Map Scribe")]);
+        Expect(store.GetPublicProfileForMember(late.Id) is { Handle: "Map-Scribe", DisplayName: "Map Scribe" } promoted &&
+            store.GetPublicProfileByHandle(initial.Handle) == promoted,
+            "Late approved roster naming promotes the profile and preserves its original URL.");
     }
 
     private static void CheckStarProgression()

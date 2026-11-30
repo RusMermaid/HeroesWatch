@@ -12,10 +12,11 @@ namespace HeroesWatch.Web.Pages;
 [Authorize]
 [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
 public sealed class AccountModel(AccountStore store, ExternalSignIn external, MemberSession session,
-    CommunityReputationReader forumReader) : PageModel
+    CommunityReputationRefreshQueue reputationRefresh) : PageModel
 {
     public string Email { get; private set; } = "";
     public string? CurrentNickname { get; private set; }
+    public string? PublicHandle { get; private set; }
     public string? SuggestedNickname { get; private set; }
     public string? NicknameError { get; private set; }
     [BindProperty] public string? Nickname { get; set; }
@@ -50,7 +51,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             Reputation = MemberSession.CurrentReputation(HttpContext, store, member, refresh: true);
         }
 
-        await RefreshReputationIfDueAsync(member);
+        reputationRefresh.QueueIfDue(member.Id, Reputation);
         FollowNicknameReputation = ShowNicknameFollow;
         CommunityProfile = SavedCommunityHandle;
         Nickname = CurrentNickname ?? SuggestedNickname;
@@ -197,6 +198,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
     {
         Email = member.Email;
         CurrentNickname = member.Nickname;
+        PublicHandle = member.PublicHandle;
         CommunityHandle = member.CommunityHandle;
         PendingCommunityHandle = CommunityHandle is null ? store.FindCommunityMigration(member.Id)?.Handle : null;
         SavedCommunityHandle = store.GetSavedCommunityProfile(member.Id);
@@ -208,25 +210,6 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         ReputationSources = new[] { CommunityHandle, SavedCommunityHandle }.OfType<string>()
             .Where(AccountStore.CanImportForumReputation)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-    }
-
-    private async Task RefreshReputationIfDueAsync(Member member)
-    {
-        if (Reputation.FollowedHandle is null || store.TryBeginReputationRefresh(member.Id) is not { } lease)
-        {
-            return;
-        }
-        PublicForumReputation? reading = null;
-        try
-        {
-            if (AccountStore.CanImportForumReputation(lease.Handle))
-                reading = await forumReader.ReadAsync(lease.Handle, HttpContext.RequestAborted);
-        }
-        finally
-        {
-            store.FinishReputationRefresh(lease, reading);
-        }
-        Reputation = MemberSession.CurrentReputation(HttpContext, store, member, refresh: true);
     }
 
     private static bool TryReadCommunityHandle(string? input, out string? handle)

@@ -45,7 +45,7 @@
                                 var story = stories[index];
                                 <div class="carousel-slide" id="recent-@(index + 1)" data-slide hidden="@(index != 0)">
                                     <a class="recent-link" asp-page="/Article" asp-route-slug="@story.Slug">
-                                        <img class="recent-image" src="@Url.Content("~" + story.Image)" width="320" height="180"
+                                        <img class="recent-image" src="@Url.Content("~" + (story.Thumbnail ?? story.Image))" asp-append-version="true" width="320" height="180"
                                              alt="" decoding="async" loading="@(index == 0 ? null : "lazy")">
                                         <span class="recent-copy">
                                             <span class="recent-label">Recent article</span>

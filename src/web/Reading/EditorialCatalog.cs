@@ -19,7 +19,8 @@ public sealed record EditorialArticle(
     IReadOnlyList<EditorialParagraph> Paragraphs,
     string SourceLabel,
     string SourceUrl,
-    IReadOnlyList<EditorialVideo>? Videos = null);
+    IReadOnlyList<EditorialVideo>? Videos = null,
+    string? Thumbnail = null);
 
 public static partial class EditorialCatalog
 {

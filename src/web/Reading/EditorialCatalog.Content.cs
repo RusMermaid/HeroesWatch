@@ -11,6 +11,7 @@ public static partial class EditorialCatalog
             PublishedOn: new DateOnly(2026, 11, 29),
             Summary: "The Day of Reckoning team released the first gameplay showcase for its Heroes III fan expansion on 21 November. In just under ten minutes we see the Snow Elves at home in Palace and Forge’s army fighting on the polluted Barrens.",
             Image: "/images/hwwoam-reckoning.webp",
+            Thumbnail: "/images/hwwoam-reckoning-thumb.webp",
             ImageAlt: "A winding road crosses snow, stone and volcanic terrain on the Day of Reckoning gameplay showcase poster.",
             GameCodes: ["HOMM3"],
             Paragraphs:

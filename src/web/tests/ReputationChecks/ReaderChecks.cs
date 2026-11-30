@@ -137,7 +137,8 @@ internal static class ReaderChecks
     }
 }
 
-internal sealed class FixtureForum(Func<string, HttpResponseMessage> respond) : HttpMessageHandler
+internal sealed class FixtureForum(Func<string, HttpResponseMessage> respond,
+    Func<string, CancellationToken, Task>? beforeResponse = null) : HttpMessageHandler
 {
     private int calls;
     internal int Calls => Volatile.Read(ref calls);
@@ -166,7 +167,7 @@ internal sealed class FixtureForum(Func<string, HttpResponseMessage> respond) : 
             """;
     }
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var uri = request.RequestUri ?? throw new InvalidOperationException("Missing profile URI.");
         Expect(request.Method == HttpMethod.Get &&
@@ -177,6 +178,9 @@ internal sealed class FixtureForum(Func<string, HttpResponseMessage> respond) : 
             "The reader sends only the canonical profile action and encoded handle.");
         Interlocked.Increment(ref calls);
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(respond(query["UserName"].ToString()));
+        var handle = query["UserName"].ToString();
+        if (beforeResponse is not null)
+            await beforeResponse(handle, cancellationToken);
+        return respond(handle);
     }
 }

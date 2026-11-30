@@ -1,0 +1,160 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Data.Sqlite;
+
+namespace HeroesWatch.Web.Accounts;
+
+public sealed record PublicHeroProfile(string Handle, string DisplayName, int Reputation);
+
+public sealed partial class AccountStore
+{
+    private const string PublicProfileColumns = """
+        SELECT p.canonical_handle, COALESCE(p.display_name, 'Hero ' || UPPER(SUBSTR(p.fallback_handle, 6))),
+            COALESCE(p.member_id = $founder, 0),
+            (SELECT COALESCE(SUM(points), 0) FROM reputation_awards WHERE member_id = p.member_id),
+            f.red_stars
+        FROM member_public_profiles AS p
+        LEFT JOIN member_forum_reputation AS f ON f.member_id = p.member_id AND f.captured_at IS NOT NULL
+            AND EXISTS (SELECT 1 FROM community_roster AS r WHERE r.claimed_member_id = p.member_id
+                AND r.handle = f.followed_handle COLLATE hw_forum_handle)
+        """;
+
+    private static void MigratePublicProfiles(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        using var schema = Command(connection, transaction, """
+            CREATE TABLE member_public_profiles (
+                member_id TEXT PRIMARY KEY NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+                fallback_handle TEXT NOT NULL,
+                canonical_handle TEXT NOT NULL,
+                display_name TEXT
+            );
+            CREATE TABLE member_public_handles (
+                handle_key TEXT PRIMARY KEY NOT NULL,
+                handle TEXT NOT NULL,
+                member_id TEXT REFERENCES members(id) ON DELETE SET NULL
+            );
+            CREATE INDEX public_handles_by_member ON member_public_handles(member_id);
+            """);
+        schema.ExecuteNonQuery();
+
+        using var version = Command(connection, transaction, "PRAGMA user_version = 3;");
+        version.ExecuteNonQuery();
+    }
+
+    private void RepairMissingPublicProfiles(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        // Each physical member can own at most one public profile, so matching counts require no backfill.
+        using var needsBackfill = Command(connection, transaction, """
+            SELECT (SELECT COUNT(*) FROM member_public_profiles) <> (SELECT COUNT(*) FROM members);
+            """);
+        if (Convert.ToInt64(needsBackfill.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
+            return;
+
+        // An older version can create members during a rollback. Keep all existing public handles.
+        // Only the configured founder's existing nickname is public on upgrade.
+        using var members = Command(connection, transaction, """
+            SELECT m.id, n.nickname FROM members AS m
+            LEFT JOIN member_nicknames AS n ON n.member_id = m.id AND n.member_id = $founder
+            WHERE NOT EXISTS (SELECT 1 FROM member_public_profiles WHERE member_id = m.id);
+            """, ("$founder", founderMemberId));
+        var existing = new List<(string Id, string? Nickname)>();
+        using (var reader = members.ExecuteReader())
+        {
+            while (reader.Read())
+                existing.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+        }
+        foreach (var member in existing)
+            CreatePublicProfile(connection, transaction, member.Id, member.Nickname);
+    }
+
+    public PublicHeroProfile? GetPublicProfileByHandle(string handle) => PublicHandleKey(handle) is { } key
+        ? ReadPublicProfile(key, byMember: false) : null;
+
+    public PublicHeroProfile? GetPublicProfileForMember(string memberId) => ReadPublicProfile(memberId, byMember: true);
+
+    private PublicHeroProfile? ReadPublicProfile(string key, bool byMember)
+    {
+        var lookup = byMember ? " WHERE p.member_id = $key;" :
+            " JOIN member_public_handles AS h ON h.member_id = p.member_id WHERE h.handle_key = $key;";
+        using var connection = Open();
+        using var query = Command(connection, null, PublicProfileColumns + lookup, ("$key", key), ("$founder", founderMemberId));
+        using var reader = query.ExecuteReader();
+        if (!reader.Read())
+            return null;
+
+        var forumStars = reader.IsDBNull(4) ? (int?)null : reader.GetInt32(4);
+        var reputation = MemberReputation.CalculateStars(reader.GetInt64(3), forumStars, reader.GetBoolean(2));
+        return new PublicHeroProfile(reader.GetString(0), reader.GetString(1), reputation);
+    }
+
+    private static void CreatePublicProfile(SqliteConnection connection, SqliteTransaction transaction,
+        string memberId, string? nickname)
+    {
+        string fallback;
+        do
+        {
+            fallback = "hero-" + RandomNumberGenerator.GetHexString(16, lowercase: true);
+        }
+        while (ReservePublicHandle(connection, transaction, memberId, fallback, fallback.ToUpperInvariant()) is null);
+
+        using var profile = Command(connection, transaction, """
+            INSERT INTO member_public_profiles (member_id, fallback_handle, canonical_handle)
+            VALUES ($id, $fallback, $fallback);
+            """, ("$id", memberId), ("$fallback", fallback));
+        profile.ExecuteNonQuery();
+        if (nickname is not null)
+            PublishNickname(connection, transaction, memberId, nickname);
+    }
+
+    private static void PublishNickname(SqliteConnection connection, SqliteTransaction transaction,
+        string memberId, string nickname)
+    {
+        var name = LocalNickname.FromForumHandle(nickname);
+        var vanity = name is null ? null : string.Join('-', name.Display.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        string? canonical = null;
+        if (PublicHandleKey(vanity) is { } key && !IsGeneratedHandle(key))
+            canonical = ReservePublicHandle(connection, transaction, memberId, vanity!, key);
+
+        using var profile = Command(connection, transaction, """
+            UPDATE member_public_profiles SET
+                canonical_handle = COALESCE($handle, fallback_handle),
+                display_name = $name
+            WHERE member_id = $id;
+            """, ("$id", memberId), ("$handle", canonical), ("$name", name?.Display));
+        profile.ExecuteNonQuery();
+    }
+
+    private static string? ReservePublicHandle(SqliteConnection connection, SqliteTransaction transaction,
+        string memberId, string handle, string key)
+    {
+        using var reserve = Command(connection, transaction, """
+            INSERT INTO member_public_handles (handle_key, handle, member_id) VALUES ($key, $handle, $id)
+            ON CONFLICT(handle_key) DO NOTHING;
+            """, ("$key", key), ("$handle", handle), ("$id", memberId));
+        if (reserve.ExecuteNonQuery() != 0)
+            return handle;
+
+        // Reusing a previous nickname is safe for the same member and retains its original URL spelling.
+        using var existing = Command(connection, transaction, """
+            SELECT handle FROM member_public_handles WHERE handle_key = $key AND member_id = $id;
+            """, ("$key", key), ("$id", memberId));
+        return existing.ExecuteScalar() as string;
+    }
+
+    private static bool IsGeneratedHandle(string key) => key.Length == 21 &&
+        key.StartsWith("HERO-", StringComparison.Ordinal) && key[5..].All(char.IsAsciiHexDigit);
+
+    private static string? PublicHandleKey(string? handle)
+    {
+        if (handle is not { Length: > 0 and <= 256 } || !handle.EnumerateRunes().All(IsPublicHandleRune))
+            return null;
+
+        var name = LocalNickname.Parse(handle);
+        return name is not null && name.Key.EnumerateRunes().All(IsPublicHandleRune) ? name.Key : null;
+    }
+
+    private static bool IsPublicHandleRune(Rune rune) => rune.Value is '-' or '_' || Rune.IsLetterOrDigit(rune) ||
+        Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark
+            or UnicodeCategory.EnclosingMark;
+}

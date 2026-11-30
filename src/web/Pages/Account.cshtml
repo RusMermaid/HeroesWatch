@@ -2,7 +2,7 @@
 @using System.Globalization
 @model HeroesWatch.Web.Pages.AccountModel
 @{
-    ViewData["Title"] = "My profile";
+    ViewData["Title"] = "Account settings";
     var providers = new[] { (Name: "Google", Enabled: Model.GoogleEnabled), (Name: "Yandex", Enabled: Model.YandexEnabled) };
     var followed = Model.Reputation.FollowedHandle;
     var reading = followed is null ? null : Model.Reputation.Forum;
@@ -16,7 +16,7 @@
 }
 
 <div class="account-page">
-    <h1 class="section-heading">My profile</h1>
+    <h1 class="section-heading">Account settings</h1>
 
     @if (Model.Message is { Length: > 0 } message)
     {
@@ -25,6 +25,14 @@
 
     <div class="account-panel account-identity">
         <dl class="account-summary">
+            @if (Model.PublicHandle is { } publicHandle)
+            {
+                var publicPath = Url.Page("/HeroProfile", new { handle = publicHandle });
+                <div>
+                    <dt>My profile</dt>
+                    <dd class="account-address"><a class="account-public-link" href="@publicPath">@publicPath</a></dd>
+                </div>
+            }
             @if (Model.CurrentNickname is not null)
             {
                 <div>
@@ -52,7 +60,7 @@
                     }
                     else
                     {
-                        <text>This name appears in the top menu when you sign in.</text>
+                        <text>This name appears on your public Heroes Watch profile and in the menu when you sign in.</text>
                     }
                 </p>
                 <div class="account-nickname-row">
@@ -145,7 +153,7 @@
                     Heroes Watch checks the public profile <a class="account-reputation-profile" href="@publicUrl" rel="noreferrer" referrerpolicy="no-referrer">@source</a> on Heroes Community.
                     @if (!string.Equals(source, Model.CommunityHandle, StringComparison.OrdinalIgnoreCase))
                     {
-                        <span>Profile ownership is unverified.</span>
+                        <span>This shortcut is unverified. Its forum reading is private. Your public Reputation uses local points and a verified forum rank.</span>
                     }
                     @if (reading is not null)
                     {
@@ -183,7 +191,7 @@
                 {
                     <form method="post" asp-page-handler="StopReputation">
                         <button class="account-text-button" type="submit" aria-describedby="disconnect-hint">Disconnect forum reputation</button>
-                        <p class="account-option-status" id="disconnect-hint">Disconnecting removes the forum reading from My profile. You keep your local QP.</p>
+                        <p class="account-option-status" id="disconnect-hint">Disconnecting removes the saved forum reading. You keep your local QP.</p>
                     </form>
                 }
                 else if (alternatives.Length == 0)
@@ -235,7 +243,14 @@
             @if (Model.CommunityHandle is { Length: > 0 } handle)
             {
                 var profileUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}";
-                <p>Linked forum profile <a class="account-verified-community" href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
+                @if (string.Equals(handle, source, StringComparison.OrdinalIgnoreCase))
+                {
+                    <p>Verified forum profile <strong class="account-verified-community">@handle</strong>.</p>
+                }
+                else
+                {
+                    <p>Verified forum profile <a class="account-verified-community" href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
+                }
             }
             else if (Model.PendingCommunityHandle is { } invitation)
             {
@@ -254,7 +269,15 @@
                 @if (Model.SavedCommunityHandle is { Length: > 0 } savedHandle)
                 {
                     var savedUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(savedHandle)}";
-                    <p>Saved profile (unverified) <a href="@savedUrl" rel="noreferrer" referrerpolicy="no-referrer">@savedHandle</a>.</p>
+                    @if (string.Equals(savedHandle, source, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(savedHandle, Model.CommunityHandle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        <p>Saved forum username <strong>@savedHandle</strong>.</p>
+                    }
+                    else
+                    {
+                        <p>Saved profile (unverified) <a href="@savedUrl" rel="noreferrer" referrerpolicy="no-referrer">@savedHandle</a>.</p>
+                    }
                 }
                 <form method="post" asp-page-handler="SaveCommunityProfile" class="account-form">
                     <label asp-for="CommunityProfile">Forum username or profile link</label>
@@ -275,6 +298,5 @@
         <form method="post" asp-page-handler="Logout">
             <button class="account-text-button" type="submit">Sign out</button>
         </form>
-        <a asp-page="/Privacy">Privacy and account data</a>
     </div>
 </div>
