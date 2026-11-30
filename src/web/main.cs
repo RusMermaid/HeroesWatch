@@ -23,6 +23,7 @@ public static class Program
         }
 
         builder.Services.AddSingleton(store);
+        builder.Services.AddSingleton<CommunityReputationReader>();
         builder.Services.AddSingleton<MemberSession>();
         builder.Services.AddSingleton<SignInMail>();
         builder.Services.AddSingleton<ExternalSignIn>();

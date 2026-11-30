@@ -187,7 +187,7 @@ def expect_nickname_in_navigation(browser, nickname):
 def forum_profiles(response, *, private_shortcut=False):
     handles = []
     for link in response.page.select("a", inside="#main-content"):
-        if link.inside(".account-bookmark") != private_shortcut:
+        if link.inside(".account-reputation") or link.inside(".account-bookmark") != private_shortcut:
             continue
         destination = urlsplit(link.attrs.get("href", ""))
         if (destination.hostname, destination.path) != ("heroescommunity.com", "/member.php3"):
@@ -196,6 +196,36 @@ def forum_profiles(response, *, private_shortcut=False):
         if query.get("action") == ["viewprofile"]:
             handles.extend(query.get("UserName", []))
     return handles
+
+
+def check_reputation_award_cli(browser, published, work, data_directory):
+    fixture = work / "fixture-awards.json"
+
+    def award(entries, expected_status=0):
+        fixture.write_text(json.dumps(entries), encoding="utf-8")
+        result = subprocess.run(
+            ["dotnet", "HeroesWatch.Web.dll", "accounts", "award-reputation", "--input", str(fixture)],
+            cwd=published, env=os.environ | {"Accounts__DataDirectory": str(data_directory)},
+            capture_output=True, timeout=20,
+        )
+        expect(result.returncode, expected_status, "local reputation operator command")
+
+    def local_points():
+        account = browser.request("/account")
+        expect(account.status, 200, "account reputation readback")
+        return [element.text for element in account.page.select("#reputation-local")]
+
+    initial = {"eventId": "fixture-grant", "email": OTHER_EMAIL, "points": 5, "reason": "Fixture review"}
+    penalty = {"eventId": "fixture-penalty", "email": OTHER_EMAIL, "points": -8, "reason": "Fixture correction"}
+    expect(local_points(), ["0"], "initial local reputation")
+    award([initial])
+    expect(local_points(), ["+5"], "the CLI award appears on the account")
+    award([initial])
+    expect(local_points(), ["+5"], "the same CLI event does not stack")
+    award([{**initial, "points": 7}], expected_status=1)
+    expect(local_points(), ["+5"], "a conflicting event ID leaves the original award unchanged")
+    award([penalty])
+    expect(local_points(), ["-3"], "the CLI can record a negative cumulative total")
 
 
 def choose_distinct_nicknames(other, third):
@@ -314,6 +344,7 @@ def check_email_and_roster(base, mail, published, work, data):
     expect(forum_profiles(updated), [LATE_COMMUNITY_HANDLE], "late approval links an existing account")
     expect(forum_profiles(updated, private_shortcut=True), [COMMUNITY_HANDLE], "private shortcut stays separate")
     expect_nickname_in_navigation(other, other_name)
+    check_reputation_award_cli(other, published, work, data)
 
     expect(reader.request("/account?handler=Logout", {}).status, 400,
            "sign-out without an antiforgery token is refused")
@@ -373,6 +404,8 @@ def run(published):
             expect(OTHER_EMAIL in main_page_text(retained), True, "member persists across processes")
             expect(forum_profiles(retained, private_shortcut=True), [COMMUNITY_HANDLE], "bookmark survives restart")
             expect(forum_profiles(retained), [LATE_COMMUNITY_HANDLE], "verified forum link survives restart")
+            expect([element.text for element in retained.page.select("#reputation-local")],
+                   ["-3"], "CLI awards and penalties survive restart")
             expect_nickname_in_navigation(BrowserSession(base, other_session), other_name)
             check_yandex_email_fallback(base, mail)
 
