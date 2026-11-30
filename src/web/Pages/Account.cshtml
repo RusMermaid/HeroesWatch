@@ -90,22 +90,10 @@
     <section class="account-panel account-reputation" id="reputation" aria-labelledby="reputation-heading">
         <div class="account-reputation-rank" id="reputation-rank">
             <h2 id="reputation-heading">Reputation</h2>
-            <div class="account-reputation-rank-line">
+            <span class="account-reputation-value">
                 <span class="account-reputation-count">@Model.Reputation.Stars.ToString("N0", CultureInfo.InvariantCulture)</span>
-                @if (Model.Reputation.IsFounder)
-                {
-                    <strong class="account-reputation-founder">Founder</strong>
-                }
-            </div>
-            @if (Model.Reputation.Stars > 0)
-            {
-                <div class="account-reputation-stars" aria-hidden="true">
-                    @for (var star = 0; star < Model.Reputation.Stars; star++)
-                    {
-                        <span class="reputation-star"></span>
-                    }
-                </div>
-            }
+                <span class="reputation-star" aria-hidden="true"></span>
+            </span>
         </div>
 
         <details class="account-reputation-details" id="reputation-details" open="@Model.OpenReputationDetails">

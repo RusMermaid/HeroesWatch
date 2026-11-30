@@ -282,56 +282,25 @@
 }
 
 .account-reputation-rank {
-    display: grid;
-    justify-items: center;
-    gap: .48rem;
-    margin-block-end: .2rem;
-    padding: .85rem .6rem .9rem;
-    border: 1px solid #8d9fae;
-    background: linear-gradient(155deg, #ecede7b5, #d4e0e8b0);
-    color: #182f4d;
+    display: flex;
+    align-items: baseline;
+    gap: .55rem;
+    color: #1b375c;
 }
 
 .account-reputation-rank h2 {
     margin: 0;
-    text-align: center;
 }
 
-.account-reputation-rank-line {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: center;
-    gap: .15rem .5rem;
-}
-
-.account-reputation-founder {
-    padding-inline-start: .5rem;
-    border-inline-start: 1px solid #788d9e;
-    font: 700 .92rem/1.2 var(--display);
+.account-reputation-value {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
 }
 
 .account-reputation-count {
-    font: 700 1.78rem/1 var(--display);
+    font: 700 1.25rem/1.2 var(--display);
     font-variant-numeric: lining-nums tabular-nums;
-}
-
-.account-reputation-stars {
-    display: grid;
-    grid-template-columns: repeat(13, minmax(0, 1fr));
-    gap: .18rem;
-    width: min(100%, 15.4rem);
-    justify-items: center;
-}
-
-.account-reputation-stars:not(:has(> :nth-child(13))) {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-}
-
-.account-reputation-stars .reputation-star {
-    width: min(100%, 1rem);
 }
 
 .account-reputation-grid .account-reputation-status {
