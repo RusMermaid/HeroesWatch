@@ -285,6 +285,7 @@
     display: flex;
     align-items: baseline;
     gap: .55rem;
+    margin-block-end: .5rem;
     color: #1b375c;
 }
 
