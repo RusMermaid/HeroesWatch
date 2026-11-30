@@ -10,7 +10,7 @@ Open `/login` to use a configured sign-in method. An email code works once in th
 
 The site links a Heroes Community profile automatically when the account's verified email matches an opt-in, moderator-approved roster entry. An available, valid forum handle becomes the initial Heroes Watch nickname if the member has not chosen one. Members who still need a nickname can select **Choose nickname** in the signed-in navigation. Once set, the navigation shows the nickname. The `/account` page also lets members edit their local nickname, link a sign-in provider, and manage a private, self-reported forum shortcut. The public account privacy page is at `/privacy`.
 
-Members can follow the public Quality Count and red stars of a chosen Heroes Community profile from their private account page. A successful refresh replaces the forum reading and keeps its date. Local moderator awards and deductions continue independently on Heroes Watch.
+My profile shows the member’s Reputation as a number and dark-blue insignia. It reads the public Quality Count and red stars for a linked or saved Heroes Community profile automatically. New members can use their first nickname for this lookup in the same form. Members can disconnect a source in Reputation details. A successful refresh replaces the dated forum reading. Local moderator awards and deductions stay with the Heroes Watch account.
 
 Local development uses the operating system's per-user application data directory under `HeroesWatch/accounts`. Set `Accounts__DataDirectory` to an absolute private directory outside `wwwroot` for an isolated test account store. The [deployment guide](deploy/README.md#member-accounts) lists the mail and provider settings.
 

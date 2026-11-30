@@ -151,13 +151,37 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     text-decoration: none;
 }
 .utility-nav .member-link { max-width: 18rem; }
-.utility-nav .member-link > span {
+.utility-nav .utility-nickname {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.utility-reputation {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: .13rem;
+    padding: .12rem .26rem;
+    border: 1px solid #9cabba;
+    border-radius: .16rem;
+    background: #d6e1e9;
+    color: #182f4d;
+    font-size: .74em;
+    font-weight: 700;
+    font-variant-numeric: lining-nums tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+}
 .utility-icon { flex: 0 0 auto; width: 1.05em; height: 1.05em; }
+.reputation-star {
+    display: block;
+    flex: 0 0 auto;
+    width: 1em;
+    aspect-ratio: 10 / 9;
+    mask: url("../images/accounts/hc-quality-star.png") center / 100% 100% no-repeat;
+    background: linear-gradient(145deg, #5c7691 4%, #2c496b 38%, #132d50 74%, #12223b);
+}
 /* Equal outside columns keep the publication's name on the page centreline.
    The landscape occupies the left column; the latest edition occupies the right. */
 .masthead {
@@ -789,6 +813,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     .editorial-meta [aria-hidden="true"] { display: none; }
     .editorial-meta > time { padding-inline-start: .5rem; border-inline-start: 1px solid #a5977e; }
     .utility-nav a { gap: .24rem; font-size: .75rem; }
+    .utility-nav .member-link:has(.utility-reputation) { gap: .15rem; padding-inline: .39rem; }
     .utility-nav a[href$="/platforms"] > span { width: min-content; }
     .utility-icon { width: .98em; height: .98em; }
     .portal-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "installments" "concepts"; padding-inline: .48rem; }
@@ -796,6 +821,10 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     .rail-links a { min-height: 2.6rem; }
     .editorial-breadcrumb { padding-bottom: .45rem; }
     .editorial-title, .section-heading, .editorial-feed-title { font-size: clamp(1.65rem, 7vw, 2rem); }
+}
+@media (max-width: 22rem) {
+    .utility-nav .member-link:has(.utility-reputation) { flex-direction: column; }
+    .utility-nav .utility-nickname { max-width: 100%; }
 }
 @media (pointer: coarse) {
     :is(.utility-nav a, .primary-nav > a, .mobile-jumps a, .carousel-controls button, .video-external, .video-fullscreen) { min-height: 2.75rem; }
@@ -807,6 +836,10 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
         border: 1px solid LinkText;
     }
     .carousel-controls [data-dot]::after { background: ButtonText; }
+    .reputation-star {
+        forced-color-adjust: none;
+        background: CanvasText;
+    }
     a[aria-current="page"], button[aria-current="true"] { text-decoration: underline; }
     .primary-nav > a[aria-current="page"] { outline: 1px solid Highlight; }
 }

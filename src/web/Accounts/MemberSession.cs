@@ -43,6 +43,18 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
         return current as Member;
     }
 
+    internal static MemberReputation CurrentReputation(HttpContext context, AccountStore store, Member member,
+        bool refresh = false)
+    {
+        var key = (typeof(MemberReputation), member.Id);
+        if (!refresh && context.Items.TryGetValue(key, out var current) && current is MemberReputation reputation)
+            return reputation;
+
+        var updated = store.GetReputation(member.Id);
+        context.Items[key] = updated;
+        return updated;
+    }
+
     private bool LocalDevelopment(HttpContext context) => environment.IsDevelopment() &&
         !context.Request.IsHttps && context.Connection.RemoteIpAddress is { } remote &&
         IPAddress.IsLoopback(remote) && (context.Request.Host.Host is "localhost" or "127.0.0.1" or "[::1]");

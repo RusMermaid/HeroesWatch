@@ -1,3 +1,4 @@
+@using System.Globalization
 @using HeroesWatch.Web.Pages
 @using HeroesWatch.Web.Accounts
 @inject AccountStore Accounts
@@ -6,6 +7,7 @@
     var currentUtility = ViewContext.RouteData.Values["utility"] as string;
     var icons = Url.Content("~/images/utility.svg");
     var member = MemberSession.CurrentMember(Context, Accounts);
+    var stars = member is null ? (int?)null : MemberSession.CurrentReputation(Context, Accounts, member).Stars;
 }
 
 <nav class="utility-nav" aria-label="Site information">
@@ -17,10 +19,22 @@
         var label = accountLink ? nickname ?? "Choose nickname" : destination.Title;
         var slug = targetPage == "/Utility" ? destination.Slug : null;
         var isCurrent = currentPage == targetPage && (slug is null || destination.MatchesUtility(currentUtility));
+        var showStars = accountLink && stars.HasValue;
         <a asp-page="@targetPage" asp-route-utility="@slug" aria-current="@(isCurrent ? "page" : null)"
-           class="@(nickname is not null ? "member-link" : null)" title="@nickname">
-            <svg class="utility-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="@(icons)#@destination.Slug"></use></svg>
-            <span dir="@(nickname is not null ? "auto" : null)">@label</span>
+           class="@(accountLink ? "member-link" : null)" title="@(accountLink ? "My profile" : null)"
+           aria-label="@(showStars ? label : null)" aria-describedby="@(showStars ? "utility-reputation-description" : null)">
+            @if (!showStars)
+            {
+                <svg class="utility-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="@(icons)#@destination.Slug"></use></svg>
+            }
+            <span class="@(accountLink ? "utility-nickname" : null)" dir="@(nickname is not null ? "auto" : null)">@label</span>
+            @if (accountLink && stars is { } count)
+            {
+                <span class="utility-reputation" aria-hidden="true">
+                    <span class="reputation-star"></span>@count.ToString("N0", CultureInfo.InvariantCulture)
+                </span>
+                <span class="sr-only" id="utility-reputation-description">Reputation @count.ToString("N0", CultureInfo.InvariantCulture)</span>
+            }
         </a>
     }
 </nav>

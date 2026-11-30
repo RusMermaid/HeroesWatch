@@ -3,9 +3,11 @@
 import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import copy
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -136,6 +138,14 @@ def load_community_fixture(published, work, data_directory):
         {"email": OTHER_EMAIL, "handle": "OtherFixtureMember"},
         {"email": "conflict@example.test", "handle": COMMUNITY_HANDLE},
     ])
+    # Keep synthetic usernames off the real forum. ReputationChecks uses an in-process HTTP fixture for reads.
+    with closing(sqlite3.connect(data_directory / "accounts.sqlite3")) as fixture_db:
+        fixture_db.executescript("""
+            CREATE TRIGGER hold_fixture_forum_reads AFTER INSERT ON member_forum_reputation
+            BEGIN
+                UPDATE member_forum_reputation SET next_attempt_at = 4102444800 WHERE member_id = NEW.member_id;
+            END;
+        """)
 
 
 def check_signed_out_pages(base):
@@ -174,13 +184,17 @@ def check_provider_entry(base):
                                f"{provider} sign-in proof cookie")
 
 
-def expect_nickname_in_navigation(browser, nickname):
+def expect_nickname_in_navigation(browser, nickname, stars=2):
     for path in ("/", "/news", "/account"):
         response = browser.request(path)
         expect(response.status, 200, path)
-        links = [link.text for link in response.page.select("a", inside=".utility-nav")
+        links = [link.attrs.get("aria-label") for link in response.page.select("a", inside=".utility-nav")
                  if link.attrs.get("href") == "/account"]
-        expect(links, [nickname], f"{path} account link reads as the nickname")
+        expect(links, [nickname], f"{path} accessible account link name")
+        labels = [element.text for element in response.page.select(".utility-nickname", inside=".utility-nav")]
+        expect(labels, [nickname], f"{path} visible account nickname")
+        ranks = [element.text for element in response.page.select(".utility-reputation", inside=".utility-nav")]
+        expect(ranks, [str(stars)], f"{path} signed-in reputation")
         expect("/login" in response.page.hrefs(".utility-nav"), False, f"{path} signed-in Login link")
 
 
@@ -210,22 +224,23 @@ def check_reputation_award_cli(browser, published, work, data_directory):
         )
         expect(result.returncode, expected_status, "local reputation operator command")
 
-    def local_points():
+    def check_local_points(points, stars):
         account = browser.request("/account")
         expect(account.status, 200, "account reputation readback")
-        return [element.text for element in account.page.select("#reputation-local")]
+        expect([element.text for element in account.page.select("#reputation-local")], [points], "local QP")
+        expect(len(account.page.select(".reputation-star", inside="#reputation-rank")), stars, "local stars")
 
     initial = {"eventId": "fixture-grant", "email": OTHER_EMAIL, "points": 5, "reason": "Fixture review"}
     penalty = {"eventId": "fixture-penalty", "email": OTHER_EMAIL, "points": -8, "reason": "Fixture correction"}
-    expect(local_points(), ["0"], "initial local reputation")
+    check_local_points("0", 2)
     award([initial])
-    expect(local_points(), ["+5"], "the CLI award appears on the account")
+    check_local_points("+5", 5)
     award([initial])
-    expect(local_points(), ["+5"], "the same CLI event does not stack")
+    check_local_points("+5", 5)
     award([{**initial, "points": 7}], expected_status=1)
-    expect(local_points(), ["+5"], "a conflicting event ID leaves the original award unchanged")
+    check_local_points("+5", 5)
     award([penalty])
-    expect(local_points(), ["-3"], "the CLI can record a negative cumulative total")
+    check_local_points("-3", 0)
 
 
 def choose_distinct_nicknames(other, third):
@@ -328,6 +343,10 @@ def check_email_and_roster(base, mail, published, work, data):
 
     account = reader.request("/account")
     expect(account.status, 200, "member account page")
+    expect([title.text for title in account.page.select("h1", inside="#main-content")],
+           ["My profile"], "successful sign-in lands on the personal profile")
+    expect([link.text for link in account.page.select(".account-reputation-profile")],
+           [COMMUNITY_HANDLE], "approved forum profile is selected on that first visit")
     expect_member_cookie(account)
     expect("no-store" in account.cache_control, True, "private account contents are not cacheable")
     expect(EMAIL in main_page_text(account).casefold(), True, "account displays own email")
@@ -397,6 +416,9 @@ def run(published):
             other_session, other_name = check_email_and_roster(base, mail, published, work, data)
         yandex_unconfigured = {key: value for key, value in test_environment.items()
                                if not key.startswith("Authentication__Yandex__")}
+        with closing(sqlite3.connect(data / "accounts.sqlite3")) as fixture_db:
+            founder_id, = fixture_db.execute("SELECT id FROM members WHERE email = ?", (OTHER_EMAIL,)).fetchone()
+        yandex_unconfigured["Reputation__FounderMemberId"] = founder_id
         with site_url(args, extra_environment=yandex_unconfigured, data_directory=data) as base:
             retained = BrowserSession(base, other_session).request("/account")
             expect(retained.status, 200, "member session survives a process restart")
@@ -406,7 +428,9 @@ def run(published):
             expect(forum_profiles(retained), [LATE_COMMUNITY_HANDLE], "verified forum link survives restart")
             expect([element.text for element in retained.page.select("#reputation-local")],
                    ["-3"], "CLI awards and penalties survive restart")
-            expect_nickname_in_navigation(BrowserSession(base, other_session), other_name)
+            expect(len(retained.page.select(".reputation-star", inside="#reputation-rank")), 117,
+                   "the configured founder sees all 117 stars")
+            expect_nickname_in_navigation(BrowserSession(base, other_session), other_name, stars=117)
             check_yandex_email_fallback(base, mail)
 
 

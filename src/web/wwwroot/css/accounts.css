@@ -16,8 +16,7 @@
 }
 
 .account-panel,
-.account-message,
-.account-summary {
+.account-message {
     margin: 0;
     border: 1px solid #ac9674;
     background: #fff9ea72;
@@ -128,31 +127,44 @@
     }
 }
 
-.account-nickname {
+.account-identity {
+    container-type: inline-size;
     margin-block-end: .85rem;
     border-inline-start: 3px solid #395872;
 }
 
 .account-nickname-edit {
-    margin-block-start: .4rem;
+    margin-block-start: .6rem;
+    border-block-start: 1px solid #b8a586;
+    padding-block-start: .15rem;
 }
 
-.account-nickname-edit summary {
+.account-nickname-edit > summary,
+.account-reputation-details > summary {
     width: fit-content;
     max-width: 100%;
-    padding-block: .3rem;
+    min-height: 2.5rem;
+    padding-block: .5rem;
     color: var(--link);
     cursor: pointer;
+    font-weight: 700;
     text-decoration: underline;
     text-underline-offset: .17em;
 }
 
-.account-nickname-edit summary h2 {
+.account-nickname-edit > summary h2 {
     display: inline;
+    font: inherit;
 }
 
 .account-nickname-edit .account-form {
-    margin-block-start: .65rem;
+    margin-block-start: .25rem;
+}
+
+@container (min-width: 29rem) {
+    .account-summary {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+    }
 }
 
 .account-field-error {
@@ -197,27 +209,41 @@
     margin-bottom: 0;
 }
 
-.account-message,
-.account-summary {
-    display: block;
+.account-message {
     margin-bottom: .9rem;
     padding: .65rem .9rem;
     border-inline-start: 3px solid #395872;
     line-height: 1.5;
 }
 
-.account-summary dt,
+.account-summary {
+    display: grid;
+    gap: .45rem 1rem;
+    margin: 0;
+    line-height: 1.4;
+}
+
+.account-summary dt {
+    color: #4d4437;
+    font-size: .87rem;
+}
+
 .account-form > label:not(.account-confirm) {
     font-weight: 700;
 }
 
 .account-summary dd {
     margin: 0;
+    font-weight: 700;
 }
 
 .account-reputation {
     container-type: inline-size;
     margin-block-end: .85rem;
+}
+
+.account-reputation-details[open] > summary {
+    margin-block-end: .5rem;
 }
 
 .account-reputation-grid {
@@ -255,10 +281,69 @@
     text-align: end;
 }
 
+.account-reputation-rank {
+    display: grid;
+    justify-items: center;
+    gap: .48rem;
+    margin-block-end: .2rem;
+    padding: .85rem .6rem .9rem;
+    border: 1px solid #8d9fae;
+    background: linear-gradient(155deg, #ecede7b5, #d4e0e8b0);
+    color: #182f4d;
+}
+
+.account-reputation-rank h2 {
+    margin: 0;
+    text-align: center;
+}
+
+.account-reputation-rank-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: center;
+    gap: .15rem .5rem;
+}
+
+.account-reputation-founder {
+    padding-inline-start: .5rem;
+    border-inline-start: 1px solid #788d9e;
+    font: 700 .92rem/1.2 var(--display);
+}
+
+.account-reputation-count {
+    font: 700 1.78rem/1 var(--display);
+    font-variant-numeric: lining-nums tabular-nums;
+}
+
 .account-reputation-stars {
+    display: grid;
+    grid-template-columns: repeat(13, minmax(0, 1fr));
+    gap: .18rem;
+    width: min(100%, 15.4rem);
+    justify-items: center;
+}
+
+.account-reputation-stars:not(:has(> :nth-child(13))) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.account-reputation-stars .reputation-star {
+    width: min(100%, 1rem);
+}
+
+.account-reputation-grid .account-reputation-status {
+    color: #4d4437;
+    font-size: .9rem;
+    line-height: 1.3;
+}
+
+.account-forum-stars {
     display: block;
     margin-block-start: .2rem;
-    color: #812f35;
+    color: #4d4437;
     font-size: .88rem;
     font-weight: 700;
     line-height: 1.3;
