@@ -38,6 +38,16 @@ An upgrade preserves previously claimed links. An ordinary repeat import leaves 
 
 For a member without a local nickname, the store uses the approved forum handle if it is valid and available. A nickname conflict still allows the verified forum link. The member can choose an available local nickname on `/account`. Nickname edits and private forum shortcuts affect only the Heroes Watch account store.
 
+### Record a Heroes Watch quality-point award
+
+The local moderator ledger uses verified member email to find an existing account. Its event identifiers make retries safe. Supply a private UTF-8 JSON array, for example:
+
+```json
+[{"eventId":"map-contest-2026-award-14","email":"member@example.invalid","points":1,"reason":"Reviewed the winning map"}]
+```
+
+Use the same service identity and stdin invocation shown above, replacing `accounts import-community --input -` with `accounts award-reputation --input -`. A signed nonzero number records an award or deduction. Repeating an identical event adds no points. The local ledger is independent of forum snapshots and account permissions.
+
 ## Existing shared services
 
 Xray already owns public port 443 for VPN traffic. Do not replace that listener or its client configuration. The website HTTPS path is domain SNI -> Xray TLS -> nginx on `127.0.0.1:18081` -> ASP.NET Core on `127.0.0.1:5080`. The existing IP certificate stays first and the existing download fallback stays on port 18080.

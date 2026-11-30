@@ -1,8 +1,14 @@
 @page "/account"
+@using System.Globalization
 @model HeroesWatch.Web.Pages.AccountModel
 @{
     ViewData["Title"] = "Account";
     var providers = new[] { (Name: "Google", Enabled: Model.GoogleEnabled), (Name: "Yandex", Enabled: Model.YandexEnabled) };
+    var followed = Model.Reputation.FollowedHandle;
+    var reading = followed is null ? null : Model.Reputation.Forum;
+    var source = reading?.Handle ?? followed;
+    var alternatives = Model.ReputationSources
+        .Where(handle => !string.Equals(handle, followed, StringComparison.OrdinalIgnoreCase)).ToArray();
 }
 
 @section Head {
@@ -39,6 +45,24 @@
                 <input asp-for="Nickname" type="text" required maxlength="64" autocomplete="nickname"
                        spellcheck="false" autocapitalize="none" aria-invalid="@(Model.NicknameError is null ? null : "true")"
                        aria-describedby="@(Model.NicknameError is null ? "nickname-hint" : "nickname-hint nickname-error")">
+                @if (Model.ShowNicknameFollow)
+                {
+                    @if (Model.SavedCommunityHandle is { } savedSource)
+                    {
+                        <input type="hidden" name="NicknameForumSource" value="@savedSource">
+                    }
+                    <label class="account-reputation-opt">
+                        <input asp-for="FollowNicknameReputation" type="checkbox">
+                        @if (Model.SavedCommunityHandle is { } bookmarked)
+                        {
+                            <span>Also follow the public reputation of my saved Heroes Community profile, <strong>@bookmarked</strong>.</span>
+                        }
+                        else
+                        {
+                            <span>Also save this nickname as my Heroes Community profile and follow its public reputation.</span>
+                        }
+                    </label>
+                }
                 <button class="account-action" type="submit">Save nickname</button>
             </div>
             @if (Model.NicknameError is not null)
@@ -57,6 +81,95 @@
         <dt>Verified email</dt>
         <dd class="account-address">@Model.Email</dd>
     </dl>
+
+    <section class="account-panel account-reputation" id="reputation" aria-labelledby="reputation-heading">
+        <h2 id="reputation-heading">Reputation</h2>
+        <p>Heroes Watch moderators award or deduct quality points (QP). A forum score you follow is added to your private total.</p>
+        <dl class="account-reputation-grid">
+            <div>
+                <dt>Heroes Watch QP</dt>
+                <dd id="reputation-local">@Model.Reputation.LocalPoints.ToString("+#,0;-#,0;0", CultureInfo.InvariantCulture)</dd>
+            </div>
+            <div>
+                <dt>Forum Quality Count</dt>
+                @if (reading is not null)
+                {
+                    <dd id="reputation-forum">
+                        @reading.QualityPoints
+                        <span class="account-reputation-stars">
+                            @if (reading.RedStars is > 0 and <= 8)
+                            {
+                                <span class="account-reputation-starset" aria-hidden="true">
+                                    @for (var star = 0; star < reading.RedStars; star++)
+                                    {
+                                        <img src="~/images/accounts/hc-quality-star.png" asp-append-version="true" width="10" height="9" alt="">
+                                    }
+                                </span>
+                            }
+                            @reading.RedStars @(reading.RedStars == 1 ? "red star" : "red stars")
+                        </span>
+                    </dd>
+                }
+                else
+                {
+                    var state = followed is null ? "No profile followed" :
+                        Model.Reputation.LastFailureAt is null ? "Awaiting a reading" : "Unavailable";
+                    <dd class="account-reputation-status" id="reputation-forum">@state</dd>
+                }
+            </div>
+            @if (reading is not null && Model.Reputation.TotalPoints is { } total)
+            {
+                <div>
+                    <dt>Combined QP</dt>
+                    <dd id="reputation-total">@total.ToString("N0", CultureInfo.InvariantCulture)</dd>
+                </div>
+            }
+        </dl>
+
+        @if (source is not null)
+        {
+            var publicUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(source)}";
+            <p class="account-reputation-source">
+                Your selected public source is <a class="account-reputation-profile" href="@publicUrl" rel="noreferrer" referrerpolicy="no-referrer">@source</a> on Heroes Community.
+                @if (!string.Equals(source, Model.CommunityHandle, StringComparison.OrdinalIgnoreCase))
+                {
+                    <span>Profile ownership is unverified.</span>
+                }
+                @if (reading is not null)
+                {
+                    var checkedUtc = reading.CapturedAt.ToUniversalTime();
+                    <span>Last read <time datetime="@checkedUtc.ToString("O", CultureInfo.InvariantCulture)">@checkedUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
+                }
+                @if (Model.Reputation.LastFailureAt is { } failure && (reading is null || failure > reading.CapturedAt))
+                {
+                    <span>The latest check was unavailable. We will retry on a later visit.</span>
+                }
+            </p>
+        }
+        @if (followed is null)
+        {
+            <p class="account-option-status">Following a profile reads its public Quality Count and red stars when you visit this page.</p>
+        }
+        <div class="account-reputation-actions">
+            @foreach (var candidate in alternatives)
+            {
+                <form method="post" asp-page-handler="FollowReputation">
+                    <input type="hidden" name="handle" value="@candidate">
+                    <button class="account-action" type="submit">@(followed is null ? "Follow" : "Switch to") @candidate</button>
+                </form>
+            }
+            @if (followed is not null)
+            {
+                <form method="post" asp-page-handler="StopReputation">
+                    <button class="account-text-button" type="submit">Stop following forum reputation</button>
+                </form>
+            }
+            else if (alternatives.Length == 0)
+            {
+                <a href="#CommunityProfile">Save a forum shortcut to choose a public profile</a>
+            }
+        </div>
+    </section>
 
     <div class="account-grid">
         <section class="account-panel" aria-labelledby="sign-in-methods-heading">
@@ -99,7 +212,7 @@
             @if (Model.CommunityHandle is { Length: > 0 } handle)
             {
                 var profileUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}";
-                <p>Linked forum profile <a href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
+                <p>Linked forum profile <a class="account-verified-community" href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
             }
             else if (Model.PendingCommunityHandle is { } invitation)
             {
@@ -110,7 +223,7 @@
             }
             else
             {
-                <p>No approved forum profile matches your verified email.</p>
+                <p>You can follow a public forum score through your private shortcut. An approved account match appears here when available.</p>
             }
 
             <div class="account-bookmark">

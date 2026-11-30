@@ -5,7 +5,7 @@ using Microsoft.Data.Sqlite;
 
 namespace HeroesWatch.Web.Accounts;
 
-public sealed class AccountStore
+public sealed partial class AccountStore
 {
     private const int CodeAttempts = 5;
     private const int ResendSeconds = 60;
@@ -119,6 +119,7 @@ public sealed class AccountStore
             """);
         keys.ExecuteNonQuery();
         AttachApprovedProfiles(connection, transaction);
+        InitializeReputation(connection, transaction);
         transaction.Commit();
     }
 
@@ -287,7 +288,8 @@ public sealed class AccountStore
         return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1));
     }
 
-    public NicknameResult SetNickname(string memberId, string? value)
+    public NicknameResult SetNickname(string memberId, string? value, bool followPublicReputationIfUnnamed = false,
+        string? expectedCommunityHandle = null)
     {
         if (LocalNickname.Parse(value) is not { } name)
             return NicknameResult.Invalid;
@@ -298,6 +300,9 @@ public sealed class AccountStore
             return NicknameResult.MemberNotFound;
         if (!selection.Available)
             return NicknameResult.Taken;
+        if (followPublicReputationIfUnnamed && (selection.PreviousKey is not null ||
+            !FollowFromOnboarding(connection, transaction, memberId, name.Display, expectedCommunityHandle)))
+            return NicknameResult.InvalidCommunityHandle;
 
         using var save = Command(connection, transaction, """
             INSERT INTO member_nicknames (member_id, nickname, nickname_key) VALUES ($id, $name, $key)
@@ -461,19 +466,28 @@ public sealed class AccountStore
                 or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)))
             throw new ArgumentException("Invalid forum handle.", nameof(handle));
 
+        var value = string.IsNullOrWhiteSpace(handle) ? null : handle.Trim().Normalize();
+        if (value is { Length: > 64 })
+            throw new ArgumentException("Invalid forum handle.", nameof(handle));
         using var connection = Open();
-        if (string.IsNullOrWhiteSpace(handle))
+        using var transaction = connection.BeginTransaction(deferred: false);
+        WriteSavedProfile(connection, transaction, memberId, value);
+        WithdrawIneligibleFollows(connection, transaction, memberId);
+        transaction.Commit();
+    }
+
+    private static void WriteSavedProfile(SqliteConnection connection, SqliteTransaction transaction,
+        string memberId, string? value)
+    {
+        if (value is null)
         {
-            using var remove = Command(connection, null,
+            using var remove = Command(connection, transaction,
                 "DELETE FROM saved_community_profiles WHERE member_id = $id;", ("$id", memberId));
             remove.ExecuteNonQuery();
             return;
         }
 
-        var value = handle.Trim().Normalize();
-        if (value.Length > 64)
-            throw new ArgumentException("Invalid forum handle.", nameof(handle));
-        using var save = Command(connection, null, """
+        using var save = Command(connection, transaction, """
             INSERT INTO saved_community_profiles (member_id, handle) VALUES ($id, $handle)
             ON CONFLICT(member_id) DO UPDATE SET handle = excluded.handle;
             """, ("$id", memberId), ("$handle", value));

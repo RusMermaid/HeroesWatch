@@ -215,6 +215,102 @@
     margin: 0;
 }
 
+.account-reputation {
+    container-type: inline-size;
+    margin-block-end: .85rem;
+}
+
+.account-reputation-grid {
+    display: grid;
+    margin: 0 0 .8rem;
+    border-block: 1px solid #b8a586;
+}
+
+.account-reputation-grid > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: .2rem .65rem;
+    min-width: 0;
+    padding-block: .65rem;
+}
+
+.account-reputation-grid > div + div {
+    border-block-start: 1px solid #b8a586;
+}
+
+.account-reputation-grid dt {
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+.account-reputation-grid dd {
+    margin: 0;
+    color: #223647;
+    font-size: 1.35rem;
+    font-variant-numeric: lining-nums tabular-nums;
+    font-weight: 700;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+    text-align: end;
+}
+
+.account-reputation-stars {
+    display: block;
+    margin-block-start: .2rem;
+    color: #812f35;
+    font-size: .88rem;
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+.account-reputation .account-reputation-source {
+    color: #4d4437;
+    font-size: .9rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.account-reputation-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .35rem .85rem;
+}
+
+.account-reputation-actions > form {
+    max-width: 100%;
+}
+
+@container (min-width: 29rem) {
+    .account-reputation-grid {
+        grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+        padding-block: .75rem;
+    }
+
+    .account-reputation-grid > div {
+        display: flex;
+        flex-direction: column;
+        align-items: start;
+        gap: .25rem;
+        padding: 0 1rem;
+    }
+
+    .account-reputation-grid > div:first-child {
+        padding-inline-start: 0;
+    }
+
+    .account-reputation-grid > div + div {
+        border-block-start: 0;
+        border-inline-start: 1px solid #b8a586;
+    }
+
+    .account-reputation-grid dd {
+        font-size: 1.65rem;
+        text-align: start;
+    }
+}
+
 .account-form {
     display: grid;
     gap: .45rem;
@@ -232,6 +328,11 @@
     background: #fffcf5;
     color: #1e2a30;
     font: inherit;
+}
+
+.account-nickname-row:has(> .account-reputation-opt) {
+    display: grid;
+    justify-items: start;
 }
 
 .account-nickname-row {
@@ -272,7 +373,8 @@
     overflow-wrap: anywhere;
 }
 
-.account-confirm {
+.account-confirm,
+.account-reputation-opt {
     display: flex;
     align-items: start;
     gap: .45rem;
@@ -280,12 +382,24 @@
     line-height: 1.42;
 }
 
-.account-confirm input {
+.account-confirm input,
+.account-reputation-opt input {
     width: 1rem;
     height: 1rem;
     flex: 0 0 auto;
     margin: .17rem 0 0;
     accent-color: #254861;
+}
+
+.account-reputation-opt {
+    min-height: 2.75rem;
+    max-width: 42rem;
+    padding: .45rem .65rem;
+    border: 1px solid #c0ad8e;
+    border-radius: .2rem;
+    background: #fff8e765;
+    cursor: pointer;
+    overflow-wrap: anywhere;
 }
 
 .account-action,

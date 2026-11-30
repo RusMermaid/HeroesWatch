@@ -39,6 +39,9 @@ jobs:
       - name: Exercise published account sign-in
         if: runner.os == 'Linux'
         run: python3 src/web/tests/account_access.py "${{ runner.temp }}/heroeswatch-web"
+      - name: Exercise reputation with a local forum fixture
+        if: runner.os == 'Linux'
+        run: dotnet run --project src/web/tests/ReputationChecks/ReputationChecks.csproj --configuration Release
       - name: Install browser test dependencies
         if: runner.os == 'Linux'
         run: |

@@ -11,13 +11,16 @@ namespace HeroesWatch.Web.Pages;
 
 [Authorize]
 [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
-public sealed class AccountModel(AccountStore store, ExternalSignIn external, MemberSession session) : PageModel
+public sealed class AccountModel(AccountStore store, ExternalSignIn external, MemberSession session,
+    CommunityReputationReader forumReader) : PageModel
 {
     public string Email { get; private set; } = "";
     public string? CurrentNickname { get; private set; }
     public string? SuggestedNickname { get; private set; }
     public string? NicknameError { get; private set; }
     [BindProperty] public string? Nickname { get; set; }
+    [BindProperty] public bool FollowNicknameReputation { get; set; }
+    [BindProperty] public string? NicknameForumSource { get; set; }
     public string? CommunityHandle { get; private set; }
     public string? PendingCommunityHandle { get; private set; }
     public string? SavedCommunityHandle { get; private set; }
@@ -26,6 +29,11 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
     public bool GoogleEnabled => external.Find("Google") is not null;
     public bool YandexEnabled => external.Find("Yandex") is not null;
     public string? Message { get; private set; }
+    public MemberReputation Reputation { get; private set; } = null!;
+    public IReadOnlyList<string> ReputationSources { get; private set; } = [];
+    public bool ShowNicknameFollow => CurrentNickname is null && CommunityHandle is null &&
+        Reputation.FollowedHandle is null &&
+        (SavedCommunityHandle is null || CommunityReputationReader.CanReadHandle(SavedCommunityHandle));
 
     public async Task<IActionResult> OnGetAsync(string? status)
     {
@@ -34,6 +42,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             return await SignOutMemberAsync();
         }
         LoadAccount(member);
+        await RefreshReputationIfDueAsync(member.Id);
         CommunityProfile = SavedCommunityHandle;
         Nickname = CurrentNickname ?? SuggestedNickname;
         var notice = TempData[MemberSession.NoticeKey] as string;
@@ -44,11 +53,16 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             "community-linked" when CommunityHandle is not null => "Your Heroes Community profile is linked.",
             "shortcut-saved" when SavedCommunityHandle is not null => "Your private forum link was saved.",
             "shortcut-cleared" when SavedCommunityHandle is null => "Your private forum link was cleared.",
+            "shortcut-changed-follow-stopped" when Reputation.FollowedHandle is null =>
+                "Your private shortcut was updated. Following its previous profile has stopped.",
+            "reputation-followed" when Reputation.FollowedHandle is not null => "You are following the selected public profile.",
+            "reputation-stopped" when Reputation.FollowedHandle is null => "You stopped following the forum score.",
             _ => status switch
             {
                 "provider-conflict" => "This provider could not be linked to your account.",
                 "provider-error" => "The provider could not complete this request. Start again from your account.",
                 "community-unavailable" => "There is no pending forum link for this account.",
+                "reputation-unavailable" => "Choose a current profile or save its forum username first.",
                 _ => null
             }
         };
@@ -74,7 +88,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         {
             return await SignOutMemberAsync();
         }
-        var result = store.SetNickname(member.Id, Nickname);
+        var result = store.SetNickname(member.Id, Nickname, FollowNicknameReputation, NicknameForumSource);
         if (result == NicknameResult.MemberNotFound)
         {
             return await SignOutMemberAsync();
@@ -87,9 +101,17 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
 
         LoadAccount(member);
         CommunityProfile = SavedCommunityHandle;
-        NicknameError = result == NicknameResult.Taken
-            ? "That nickname is already in use. Choose another."
-            : "Enter a nickname of up to 64 visible characters. Leave out angle brackets.";
+        if (result == NicknameResult.InvalidCommunityHandle)
+        {
+            ModelState.Remove(nameof(FollowNicknameReputation));
+            FollowNicknameReputation = false;
+        }
+        NicknameError = result switch
+        {
+            NicknameResult.Taken => "That nickname is already in use. Choose another.",
+            NicknameResult.InvalidCommunityHandle => "The forum source changed or cannot be followed. Check the profile choice again, or save your nickname alone.",
+            _ => "Enter a nickname of up to 64 visible characters. Leave out angle brackets."
+        };
         return Page();
     }
 
@@ -110,6 +132,31 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
 
     public Task<IActionResult> OnPostLogoutAsync() => SignOutMemberAsync();
 
+    public async Task<IActionResult> OnPostFollowReputationAsync(string? handle)
+    {
+        if (CurrentMember() is not { } member)
+        {
+            return await SignOutMemberAsync();
+        }
+        if (!string.IsNullOrWhiteSpace(handle) && store.SetReputationFollow(member.Id, handle))
+        {
+            TempData[MemberSession.NoticeKey] = "reputation-followed";
+            return RedirectToPage("/Account", null, null, "reputation");
+        }
+        return RedirectToPage("/Account", null, new { status = "reputation-unavailable" }, "reputation");
+    }
+
+    public async Task<IActionResult> OnPostStopReputationAsync()
+    {
+        if (CurrentMember() is not { } member)
+        {
+            return await SignOutMemberAsync();
+        }
+        store.SetReputationFollow(member.Id, null);
+        TempData[MemberSession.NoticeKey] = "reputation-stopped";
+        return RedirectToPage("/Account", null, null, "reputation");
+    }
+
     public async Task<IActionResult> OnPostSaveCommunityProfileAsync()
     {
         if (CurrentMember() is not { } member)
@@ -123,8 +170,11 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             Message = "Enter a forum username of up to 64 characters or its Heroes Community profile link.";
             return Page();
         }
+        var previousSource = store.GetReputation(member.Id).FollowedHandle;
         store.SaveCommunityProfile(member.Id, handle);
-        TempData[MemberSession.NoticeKey] = handle is null ? "shortcut-cleared" : "shortcut-saved";
+        var stopped = previousSource is not null && store.GetReputation(member.Id).FollowedHandle is null;
+        TempData[MemberSession.NoticeKey] = stopped ? "shortcut-changed-follow-stopped" :
+            handle is null ? "shortcut-cleared" : "shortcut-saved";
         return RedirectToPage("/Account");
     }
 
@@ -139,6 +189,28 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             ? store.SuggestAvailableNickname(member.Id, SavedCommunityHandle)
             : null;
         LinkedProviders = store.GetLinkedProviders(member.Id);
+        Reputation = store.GetReputation(member.Id);
+        ReputationSources = new[] { CommunityHandle, SavedCommunityHandle }.OfType<string>()
+            .Where(CommunityReputationReader.CanReadHandle)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private async Task RefreshReputationIfDueAsync(string memberId)
+    {
+        if (Reputation.FollowedHandle is null || store.TryBeginReputationRefresh(memberId) is not { } lease)
+        {
+            return;
+        }
+        PublicForumReputation? reading = null;
+        try
+        {
+            reading = await forumReader.ReadAsync(lease.Handle, HttpContext.RequestAborted);
+        }
+        finally
+        {
+            store.FinishReputationRefresh(lease, reading);
+        }
+        Reputation = store.GetReputation(memberId);
     }
 
     private static bool TryReadCommunityHandle(string? input, out string? handle)
