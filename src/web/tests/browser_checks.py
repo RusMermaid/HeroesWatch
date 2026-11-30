@@ -24,6 +24,33 @@ def click_destination(page, link, destination):
     expect(page.locator("#main-content h1")).to_be_visible()
 
 
+def check_login_layout(browser, base_url):
+    page = browser.new_page(java_script_enabled=False)
+    try:
+        for width in (320, 390, 768, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            open_page(page, base_url + "/login")
+            page.wait_for_load_state("load")
+            email_heading = page.locator("#email-heading")
+            provider_heading = page.locator("#provider-heading")
+            expect(email_heading).to_be_visible()
+            expect(provider_heading).to_be_visible()
+            viewport, content = page.evaluate("""async () => {
+                await document.fonts.ready;
+                return [document.documentElement.clientWidth, document.documentElement.scrollWidth];
+            }""")
+            assert content <= viewport, f"Login overflows the {width}px viewport"
+            email_box, provider_box = email_heading.bounding_box(), provider_heading.bounding_box()
+            if width == 1440:
+                assert abs(email_box["y"] - provider_box["y"]) < 3 and email_box["x"] < provider_box["x"], (
+                    "Desktop Login headings should align across both columns"
+                )
+            elif width < 400:
+                assert email_box["y"] < provider_box["y"], "Mobile Login headings should stack vertically"
+    finally:
+        page.close()
+
+
 def check_masthead(page, image_name):
     art = page.locator(".masthead-art")
     selected = art.evaluate("""async image => {
@@ -301,6 +328,7 @@ if __name__ == "__main__":
     with site_url(args) as base_url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=args.channel)
         script = check_layout_and_links(browser, base_url)
+        check_login_layout(browser, base_url)
         check_carousel(browser, base_url, script)
         check_videos(browser, base_url, use_live_provider=args.base_url is not None)
         browser.close()

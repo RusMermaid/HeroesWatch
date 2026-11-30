@@ -36,6 +36,130 @@
     font: 700 clamp(1.02rem, 1.8vw, 1.26rem)/1.2 var(--display);
 }
 
+.login-panel {
+    container-type: inline-size;
+}
+
+.login-methods,
+.login-provider-actions {
+    display: grid;
+}
+
+.login-methods {
+    gap: 1rem;
+}
+
+.login-external {
+    padding-block-start: 1rem;
+    border-block-start: 1px solid #b8a586;
+}
+
+.login-provider-actions {
+    container-type: inline-size;
+    gap: .5rem;
+    width: min(100%, 13.5rem);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.login-provider-actions .account-provider,
+.login-mail-choice {
+    width: 100%;
+    min-height: 3rem;
+}
+
+.login-provider-actions .account-provider {
+    display: grid;
+}
+
+.login-mail-choice {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .65rem;
+    padding: .25rem .55rem;
+    border: 1px solid #747775;
+    border-radius: .3rem;
+    background: #fff;
+    color: #1f1f1f;
+    font: 500 clamp(.83rem, 7.7cqi, 1.035rem)/1.2 system-ui, sans-serif;
+    text-decoration: none;
+}
+
+.login-mail-choice:hover {
+    background: #f4f5f6;
+    color: #1f1f1f;
+    text-decoration: underline;
+}
+
+.login-mail-choice .account-yandex-mark {
+    width: 1.34rem;
+    height: 1.34rem;
+}
+
+.login-provider-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .2rem .65rem;
+    min-height: 2.75rem;
+}
+
+@container (min-width: 29rem) {
+    .login-methods {
+        grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr);
+        gap: clamp(1rem, 3cqi, 1.65rem);
+    }
+
+    .login-external {
+        display: grid;
+        align-content: start;
+        justify-items: center;
+        padding-block-start: 0;
+        padding-inline-start: clamp(1rem, 3cqi, 1.65rem);
+        border-block-start: 0;
+        border-inline-start: 1px solid #b8a586;
+    }
+
+    .login-external h2 {
+        text-align: center;
+    }
+}
+
+.account-nickname {
+    margin-block-end: .85rem;
+    border-inline-start: 3px solid #395872;
+}
+
+.account-nickname-edit {
+    margin-block-start: .4rem;
+}
+
+.account-nickname-edit summary {
+    width: fit-content;
+    max-width: 100%;
+    padding-block: .3rem;
+    color: var(--link);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: .17em;
+}
+
+.account-nickname-edit summary h2 {
+    display: inline;
+}
+
+.account-nickname-edit .account-form {
+    margin-block-start: .65rem;
+}
+
+.account-field-error {
+    color: #772f23;
+    font-weight: 700;
+}
+
 .account-community {
     margin-top: .85rem;
 }
@@ -97,7 +221,8 @@
     justify-items: start;
 }
 
-.account-form > input {
+.account-form > input,
+.account-nickname-row > input {
     width: 100%;
     max-width: 25rem;
     min-height: 2.75rem;
@@ -107,6 +232,24 @@
     background: #fffcf5;
     color: #1e2a30;
     font: inherit;
+}
+
+.account-nickname-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .45rem;
+    width: 100%;
+    max-width: 30rem;
+}
+
+.account-nickname-row > input {
+    flex: 1 1 11rem;
+    min-width: 0;
+}
+
+.account-form .account-nickname-row .account-action {
+    margin: 0;
 }
 
 .account-form > .account-code {
@@ -231,13 +374,6 @@
     gap: .2rem .65rem;
     min-height: 2.75rem;
     border-bottom: 1px solid #b8a586;
-}
-
-.account-option-help {
-    flex-basis: 100%;
-    padding-block: .2rem .5rem;
-    font-size: .9rem;
-    line-height: 1.4;
 }
 
 .account-option-status,

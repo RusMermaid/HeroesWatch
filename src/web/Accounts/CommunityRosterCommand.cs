@@ -21,10 +21,16 @@ public static class CommunityRosterCommand
 
     public static int Run(string[] args, AccountStore store)
     {
-        if (args is not ["accounts", "import-community", "--input", var path] ||
-            (path != "-" && !Path.IsPathFullyQualified(path)))
+        (string? path, bool confirmLegacyConsent) = args switch
         {
-            Console.Error.WriteLine("Usage: accounts import-community --input <absolute-path|->");
+            ["accounts", "import-community", "--input", var source] => (source, false),
+            ["accounts", "import-community", "--input", var source, "--confirm-legacy-consent"] => (source, true),
+            ["accounts", "import-community", "--confirm-legacy-consent", "--input", var source] => (source, true),
+            _ => (null, false)
+        };
+        if (path is null || (path != "-" && !Path.IsPathFullyQualified(path)))
+        {
+            Console.Error.WriteLine("Usage: accounts import-community --input <absolute-path|-> [--confirm-legacy-consent]");
             return 2;
         }
 
@@ -46,7 +52,7 @@ public static class CommunityRosterCommand
             if (entries.Length > MaxEntries)
                 return Fail("The roster exceeds the 20,000-entry limit.");
 
-            var added = store.ImportCommunityRoster(entries);
+            var added = store.ImportCommunityRoster(entries, confirmLegacyConsent);
             Console.WriteLine($"Added {added} to the community roster.");
             return 0;
         }

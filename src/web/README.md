@@ -6,7 +6,9 @@ The Installments rail opens game-specific feeds at `/heroes/1` through `/heroes/
 
 ## Member accounts
 
-Open `/login` to use a configured sign-in method. An email code works once in the requesting browser and expires after five minutes. A Google or Yandex handoff, including any subsequent email proof, shares one five-minute deadline. The member cookie persists across browser restarts and expires after 24 hours without recognised site activity. On `/account`, members can link a provider, save a private forum shortcut, or opt in to a matching, moderator-approved Heroes Community profile transfer. The public account privacy page is at `/privacy`.
+Open `/login` to use a configured sign-in method. An email code works once in the requesting browser and expires after five minutes. A Google or Yandex handoff, including any subsequent email proof, shares one five-minute deadline. The member cookie persists across browser restarts and expires after 24 hours without recognised site activity.
+
+The site links a Heroes Community profile automatically when the account's verified email matches an opt-in, moderator-approved roster entry. An available, valid forum handle becomes the initial Heroes Watch nickname if the member has not chosen one. Members who still need a nickname can select **Choose nickname** in the signed-in navigation. Once set, the navigation shows the nickname. The `/account` page also lets members edit their local nickname, link a sign-in provider, and manage a private, self-reported forum shortcut. The public account privacy page is at `/privacy`.
 
 Local development uses the operating system's per-user application data directory under `HeroesWatch/accounts`. Set `Accounts__DataDirectory` to an absolute private directory outside `wwwroot` for an isolated test account store. The [deployment guide](deploy/README.md#member-accounts) lists the mail and provider settings.
 

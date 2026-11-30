@@ -18,7 +18,7 @@ The unit reads the optional root-owned file `/etc/heroeswatch/accounts.env` (mod
 
 ### Import an approved Heroes Community roster
 
-Use only opt-in entries supplied or approved by Heroes Community moderators. The input is a UTF-8 JSON array such as `[{"email":"member@example.invalid","handle":"ExampleMember"}]`. Each row accepts exactly these two strings. The importer supports up to 4 MiB and 20,000 entries per run.
+Use entries supplied or approved by Heroes Community moderators with each member's consent to automatic profile linking. The input is a UTF-8 JSON array such as `[{"email":"member@example.invalid","handle":"ExampleMember"}]`. Each row accepts exactly these two strings. The importer supports up to 4 MiB and 20,000 entries per run.
 
 Run the following from a root shell on the VPS, replacing the input path with the private approved file. Stdin gives the transient service the roster while letting the operator keep the file root-readable only. The service shares the website's dynamic user and state directory.
 
@@ -32,7 +32,11 @@ systemd-run --quiet --wait --pipe --collect \
   < /absolute/path/to/approved.json
 ```
 
-The command prints the count of new entries. Importing the same roster again adds zero. A conflicting or invalid entry rejects the batch. The member can claim the approved handle from `/account` after signing in with the matching verified email address.
+The command prints the count of new entries. Importing the same roster again adds zero. A conflicting or invalid entry rejects the batch. The import links matching existing members immediately. An approved entry imported before signup links when the member creates an account with the matching verified address. Matching preserves the case of the mailbox local part and normalises the domain.
+
+An upgrade preserves previously claimed links. An ordinary repeat import leaves a legacy unclaimed invitation in the manual workflow. After obtaining the member's fresh opt-in to automatic linking, re-import the original email and handle using `accounts import-community --input - --confirm-legacy-consent` in the command above. Supply only entries covered by that consent. Reconfirmed entries add zero to the new-row count.
+
+For a member without a local nickname, the store uses the approved forum handle if it is valid and available. A nickname conflict still allows the verified forum link. The member can choose an available local nickname on `/account`. Nickname edits and private forum shortcuts affect only the Heroes Watch account store.
 
 ## Existing shared services
 

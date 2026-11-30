@@ -5,12 +5,14 @@ import json
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from http.cookiejar import CookieJar
 from http.cookies import SimpleCookie
 from pathlib import Path
+from unicodedata import normalize
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
@@ -21,7 +23,10 @@ from smtp_fixture import smtp_fixture
 
 EMAIL = "reader@example.test"
 OTHER_EMAIL = "Reader@example.test"
+THIRD_EMAIL = "campaigner@example.test"
 COMMUNITY_HANDLE = "FixtureForumMember"
+LATE_COMMUNITY_HANDLE = "LateFixtureForumMember"
+EMAIL_SHAPED_HANDLE = "forum-handle@example.test"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -104,21 +109,33 @@ def expect_member_cookie(response):
                            "persistent member session")
 
 
-def load_community_fixture(published, work, data_directory):
+def import_community_roster(published, work, data_directory, entries, *, added=None):
     roster = work / "fixture-community.json"
-    roster.write_text(json.dumps([{"email": EMAIL, "handle": COMMUNITY_HANDLE}]), encoding="utf-8")
-    command = ["dotnet", "HeroesWatch.Web.dll", "accounts", "import-community", "--input", str(roster)]
-    environment = os.environ | {"Accounts__DataDirectory": str(data_directory)}
-    for count in (1, 0):
-        result = subprocess.run(command, cwd=published, env=environment,
-                                capture_output=True, text=True, check=True, timeout=20)
-        expect(result.stdout.split()[:2], ["Added", str(count)], "idempotent roster import")
-    roster.write_text(json.dumps([
+    roster.write_text(json.dumps(entries), encoding="utf-8")
+    result = subprocess.run(
+        ["dotnet", "HeroesWatch.Web.dll", "accounts", "import-community", "--input", str(roster)],
+        cwd=published,
+        env=os.environ | {"Accounts__DataDirectory": str(data_directory)},
+        capture_output=True, text=True, timeout=20,
+    )
+    if added is None:
+        expect(result.returncode, 1, "conflicting roster import is rejected")
+    else:
+        result.check_returncode()
+        expect(result.stdout.split()[:2], ["Added", str(added)], "community roster import count")
+
+
+def load_community_fixture(published, work, data_directory):
+    entries = [
+        {"email": EMAIL, "handle": COMMUNITY_HANDLE},
+        {"email": THIRD_EMAIL, "handle": EMAIL_SHAPED_HANDLE},
+    ]
+    for added in (2, 0):
+        import_community_roster(published, work, data_directory, entries, added=added)
+    import_community_roster(published, work, data_directory, [
         {"email": OTHER_EMAIL, "handle": "OtherFixtureMember"},
         {"email": "conflict@example.test", "handle": COMMUNITY_HANDLE},
-    ]), encoding="utf-8")
-    rejected = subprocess.run(command, cwd=published, env=environment, capture_output=True, timeout=20)
-    expect(rejected.returncode, 1, "conflicting roster import is rejected")
+    ])
 
 
 def check_signed_out_pages(base):
@@ -157,7 +174,57 @@ def check_provider_entry(base):
                                f"{provider} sign-in proof cookie")
 
 
-def check_email_and_roster(base, mail):
+def expect_nickname_in_navigation(browser, nickname):
+    for path in ("/", "/news", "/account"):
+        response = browser.request(path)
+        expect(response.status, 200, path)
+        links = [link.text for link in response.page.select("a", inside=".utility-nav")
+                 if link.attrs.get("href") == "/account"]
+        expect(links, [nickname], f"{path} account link reads as the nickname")
+        expect("/login" in response.page.hrefs(".utility-nav"), False, f"{path} signed-in Login link")
+
+
+def forum_profiles(response, *, private_shortcut=False):
+    handles = []
+    for link in response.page.select("a", inside="#main-content"):
+        if link.inside(".account-bookmark") != private_shortcut:
+            continue
+        destination = urlsplit(link.attrs.get("href", ""))
+        if (destination.hostname, destination.path) != ("heroescommunity.com", "/member.php3"):
+            continue
+        query = parse_qs(destination.query)
+        if query.get("action") == ["viewprofile"]:
+            handles.extend(query.get("UserName", []))
+    return handles
+
+
+def choose_distinct_nicknames(other, third):
+    browsers = (other, third)
+    inputs = ("NightFalcon", "ＮＩＧＨＴＦＡＬＣＯＮ")
+
+    def submit(browser, nickname):
+        return browser.submit("/account", "SaveNickname", {"Nickname": nickname})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(submit, browser, nickname) for browser, nickname in zip(browsers, inputs)]
+        results = [request.result() for request in requests]
+    expect(sorted(reply.status for reply in results), [200, 302], "only one equivalent nickname is accepted")
+
+    names = []
+    for browser, nickname, reply in zip(browsers, inputs, results):
+        if reply.status == 302:
+            redirects_to(reply, "/account", "choose unique nickname")
+            names.append(nickname)
+        else:
+            alternate = "Лунныи\u0306Ястреб"
+            redirects_to(submit(browser, alternate), "/account", "choose an alternate Unicode nickname")
+            names.append(normalize("NFC", alternate))
+    for browser, nickname in zip(browsers, names):
+        expect_nickname_in_navigation(browser, nickname)
+    return names[0]
+
+
+def check_email_and_roster(base, mail, published, work, data):
     reader = BrowserSession(base)
     issued = reader.submit("/login", "SendCode", {"Email": "reader@EXAMPLE.TEST"})
     redirects_to(issued, "/login", "email code request")
@@ -183,15 +250,44 @@ def check_email_and_roster(base, mail):
     other_account = other.request("/account")
     expect(COMMUNITY_HANDLE in main_page_text(other_account), False, "roster entries are private")
     expect("OtherFixtureMember" in main_page_text(other_account), False, "rejected roster import is atomic")
+    expect(forum_profiles(other_account), [], "unmatched member has no verified forum profile")
+    expect_nickname_in_navigation(other, "Choose nickname")
+    expect(other.request("/account?handler=SaveNickname", {"Nickname": "Unwanted"}).status, 400,
+           "choosing a nickname requires an antiforgery token")
+    for unavailable in (COMMUNITY_HANDLE.lower(), "Look\u200but", "<Lookout>"):
+        rejected = other.submit("/account", "SaveNickname", {"Nickname": unavailable})
+        expect(rejected.status, 200, "reserved or invalid nickname returns to the chooser")
+        expect([error.attrs.get("role") for error in rejected.page.select("#nickname-error")],
+               ["alert"], "invalid nickname has an accessible field error")
+
+    suggested = "FreeFixtureShortcut"
+    redirects_to(other.submit("/account", "SaveCommunityProfile", {"CommunityProfile": suggested}), "/account",
+                 "save a private shortcut before choosing a nickname")
+    suggestion_page = other.request("/account")
+    expect([element.attrs.get("value") for element in suggestion_page.page.select("#Nickname")],
+           [suggested], "an available shortcut can populate the nickname form")
+    expect(forum_profiles(suggestion_page), [], "a nickname suggestion does not verify the forum profile")
+    expect_nickname_in_navigation(other, "Choose nickname")
+    redirects_to(other.submit("/account", "SaveNickname", {"Nickname": suggested}), "/account",
+                 "explicitly accept the suggested nickname")
+    expect_nickname_in_navigation(other, suggested)
+
+    third = BrowserSession(base)
+    redirects_to(third.submit("/login", "SendCode", {"Email": THIRD_EMAIL}), "/login",
+                 "third member's email code request")
+    third_code = mail.read_code(THIRD_EMAIL)
+    redirects_to(third.submit("/login", "Verify", {"Code": third_code}), "/account", "third member signs in")
+    expect(forum_profiles(third.request("/account")), [EMAIL_SHAPED_HANDLE],
+           "email-shaped forum handle verifies normally")
+    expect_nickname_in_navigation(third, "Choose nickname")
+    other_name = choose_distinct_nicknames(other, third)
+
     profile = f"https://heroescommunity.com/member.php3?action=viewprofile&UserName={COMMUNITY_HANDLE}"
     redirects_to(other.submit("/account", "SaveCommunityProfile", {"CommunityProfile": profile}),
                  "/account", "save voluntary public profile bookmark")
     bookmarked = other.request("/account")
-    expect(any(f"UserName={COMMUNITY_HANDLE}" in href for href in bookmarked.page.hrefs("#main-content") if href),
-           True, "owner sees their saved bookmark")
-    expect(any("handler=ClaimCommunity" in form.attrs.get("action", "") for form in
-               bookmarked.page.select("form", inside="#main-content")), False,
-           "bookmarking the same handle never grants a forum transfer")
+    expect(forum_profiles(bookmarked, private_shortcut=True), [COMMUNITY_HANDLE], "owner sees their saved bookmark")
+    expect(forum_profiles(bookmarked), [], "bookmarking a handle never verifies its ownership")
 
     signed_in = reader.submit("/login", "Verify", {"Code": code})
     redirects_to(signed_in, "/account", "sign in with verified email")
@@ -205,17 +301,19 @@ def check_email_and_roster(base, mail):
     expect_member_cookie(account)
     expect("no-store" in account.cache_control, True, "private account contents are not cacheable")
     expect(EMAIL in main_page_text(account).casefold(), True, "account displays own email")
-    expect([a.attrs.get("href") for a in account.page.select("a", inside=".utility-nav") if a.text == "Account"],
-           ["/account"], "signed-in utility navigation points to Account")
-    expect(COMMUNITY_HANDLE in main_page_text(account), True, "matching verified member sees private roster entry")
-    expect(not any(COMMUNITY_HANDLE in href for href in account.page.hrefs("#main-content") if href),
-           True, "roster profile is only linked after member consent")
-    expect(reader.request("/account?handler=ClaimCommunity", {}).status, 400,
-           "claim requires an antiforgery token")
-    redirects_to(reader.submit("/account", "ClaimCommunity"), "/account", "claim forum profile")
-    linked = reader.request("/account")
-    expect(any(f"UserName={COMMUNITY_HANDLE}" in href for href in linked.page.hrefs("#main-content") if href),
-           True, "member sees the claimed forum profile link")
+    expect(forum_profiles(account), [COMMUNITY_HANDLE], "approved forum profile links on first verified sign-in")
+    expect(not any("handler=ClaimCommunity" in form.attrs.get("action", "") for form in
+                   account.page.select("form", inside="#main-content")), True,
+           "approved matching needs no additional form")
+    expect_nickname_in_navigation(reader, COMMUNITY_HANDLE)
+
+    import_community_roster(
+        published, work, data, [{"email": OTHER_EMAIL, "handle": LATE_COMMUNITY_HANDLE}], added=1,
+    )
+    updated = other.request("/account")
+    expect(forum_profiles(updated), [LATE_COMMUNITY_HANDLE], "late approval links an existing account")
+    expect(forum_profiles(updated, private_shortcut=True), [COMMUNITY_HANDLE], "private shortcut stays separate")
+    expect_nickname_in_navigation(other, other_name)
 
     expect(reader.request("/account?handler=Logout", {}).status, 400,
            "sign-out without an antiforgery token is refused")
@@ -226,7 +324,24 @@ def check_email_and_roster(base, mail):
     assert any(cookie.name.endswith(".Session") for cookie in persistent), (
         "The member cookie must survive closing the browser."
     )
-    return persistent
+    return persistent, other_name
+
+
+def check_yandex_email_fallback(base, mail):
+    browser = BrowserSession(base)
+    login = browser.request("/login")
+    expect(login.status, 200, "login with email ready and Yandex ID unconfigured")
+    expect("#Email" in login.page.hrefs("#main-content"), True, "Yandex email fallback uses a native link")
+    expect([element.attrs.get("name") for element in login.page.select("#Email")],
+           ["Email"], "Yandex email shortcut targets the email input")
+
+    address = "yandex-reader@example.test"
+    redirects_to(browser.submit("/login", "SendCode", {"Email": address}), "/login",
+                 "request fallback email code")
+    code = mail.read_code(address)
+    redirects_to(browser.submit("/login", "Verify", {"Code": code}), "/account",
+                 "complete email fallback without JavaScript")
+    expect_nickname_in_navigation(browser, "Choose nickname")
 
 
 def run(published):
@@ -248,17 +363,22 @@ def run(published):
         }
         with site_url(args, extra_environment=test_environment, data_directory=data) as base:
             check_provider_entry(base)
-            other_session = check_email_and_roster(base, mail)
-        with site_url(args, extra_environment=test_environment, data_directory=data) as base:
+            other_session, other_name = check_email_and_roster(base, mail, published, work, data)
+        yandex_unconfigured = {key: value for key, value in test_environment.items()
+                               if not key.startswith("Authentication__Yandex__")}
+        with site_url(args, extra_environment=yandex_unconfigured, data_directory=data) as base:
             retained = BrowserSession(base, other_session).request("/account")
             expect(retained.status, 200, "member session survives a process restart")
             expect_member_cookie(retained)
             expect(OTHER_EMAIL in main_page_text(retained), True, "member persists across processes")
-            expect(COMMUNITY_HANDLE in main_page_text(retained), True, "bookmark persists across processes")
+            expect(forum_profiles(retained, private_shortcut=True), [COMMUNITY_HANDLE], "bookmark survives restart")
+            expect(forum_profiles(retained), [LATE_COMMUNITY_HANDLE], "verified forum link survives restart")
+            expect_nickname_in_navigation(BrowserSession(base, other_session), other_name)
+            check_yandex_email_fallback(base, mail)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("published", type=Path, help="dotnet publish output directory")
     run(parser.parse_args().published.resolve())
-    print("Verified delegated sign-in entry points, email ownership, logout, and forum profile claims.")
+    print("Verified sign-in, signup nicknames, automatic forum links and logout.")

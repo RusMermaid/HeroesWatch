@@ -27,7 +27,7 @@ EDITORIAL = {
 }
 UTILITY = {
     "About Us": "/about", "Contact Us": "/contact", "Other Platforms": "/platforms",
-    "Donations": "/donations", "Login": "/login", "Messenger": "/messenger",
+    "Donations": "/donations", "Login": "/login",
 }
 MEDIA = {
     "Might & Magic": "/media/might-and-magic", "Books": "/media/books",
@@ -147,10 +147,6 @@ def check_navigation(base_url):
 
     for region, destinations in LINK_GROUPS:
         links = [(el.text, el.attrs.get("href")) for el in home.select("a", inside=region)]
-        # Messenger has a visible planning label on the masthead.
-        if region == ".utility-nav":
-            links = [("Messenger" if label.startswith("Messenger") else label, href)
-                     for label, href in links]
         expect(links, list(destinations.items()), f"{region} links")
 
     emblems = home.select(".nav-emblem")
@@ -177,7 +173,7 @@ def check_navigation(base_url):
         expect(response.url, base_url + "/heroes/8", "Olden Era legacy URL")
     visit("/lore", "Worlds & Lore")
     for missing in ("/heroes/9", "/articles/unknown", "/boards/unknown", "/lore/unknown",
-                    "/media/unknown", "/unknown"):
+                    "/media/unknown", "/messenger", "/unknown"):
         try:
             with urlopen(base_url + missing, timeout=10):
                 raise AssertionError(f"{missing}: expected a 404")
