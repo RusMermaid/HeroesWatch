@@ -14,8 +14,12 @@ namespace HeroesWatch.Web.Pages;
 public sealed class AccountModel(AccountStore store, ExternalSignIn external, MemberSession session) : PageModel
 {
     public string Email { get; private set; } = "";
+    public string? CurrentNickname { get; private set; }
+    public string? SuggestedNickname { get; private set; }
+    public string? NicknameError { get; private set; }
+    [BindProperty] public string? Nickname { get; set; }
     public string? CommunityHandle { get; private set; }
-    public string? AvailableCommunityHandle { get; private set; }
+    public string? PendingCommunityHandle { get; private set; }
     public string? SavedCommunityHandle { get; private set; }
     [BindProperty] public string? CommunityProfile { get; set; }
     public IReadOnlyList<string> LinkedProviders { get; private set; } = [];
@@ -31,10 +35,12 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         }
         LoadAccount(member);
         CommunityProfile = SavedCommunityHandle;
+        Nickname = CurrentNickname ?? SuggestedNickname;
         var notice = TempData[MemberSession.NoticeKey] as string;
         Message = notice switch
         {
             "provider-linked" when LinkedProviders.Count > 0 => "Your sign-in provider is linked.",
+            "nickname-saved" when CurrentNickname is not null => "Your nickname was saved.",
             "community-linked" when CommunityHandle is not null => "Your Heroes Community profile is linked.",
             "shortcut-saved" when SavedCommunityHandle is not null => "Your private forum link was saved.",
             "shortcut-cleared" when SavedCommunityHandle is null => "Your private forum link was cleared.",
@@ -42,7 +48,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             {
                 "provider-conflict" => "This provider could not be linked to your account.",
                 "provider-error" => "The provider could not complete this request. Start again from your account.",
-                "community-unavailable" => "There is no available migration for this email address.",
+                "community-unavailable" => "There is no pending forum link for this account.",
                 _ => null
             }
         };
@@ -62,14 +68,39 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         return session.ChallengeProvider(HttpContext, available, link: true);
     }
 
+    public async Task<IActionResult> OnPostSaveNicknameAsync()
+    {
+        if (CurrentMember() is not { } member)
+        {
+            return await SignOutMemberAsync();
+        }
+        var result = store.SetNickname(member.Id, Nickname);
+        if (result == NicknameResult.MemberNotFound)
+        {
+            return await SignOutMemberAsync();
+        }
+        if (result == NicknameResult.Saved)
+        {
+            TempData[MemberSession.NoticeKey] = "nickname-saved";
+            return RedirectToPage("/Account");
+        }
+
+        LoadAccount(member);
+        CommunityProfile = SavedCommunityHandle;
+        NicknameError = result == NicknameResult.Taken
+            ? "That nickname is already in use. Choose another."
+            : "Enter a nickname of up to 64 visible characters. Leave out angle brackets.";
+        return Page();
+    }
+
+    // Legacy invitations still require the member's consent. New opt-in roster matches link in the store.
     public async Task<IActionResult> OnPostClaimCommunityAsync()
     {
         if (CurrentMember() is not { } member)
         {
             return await SignOutMemberAsync();
         }
-        var linked = store.ClaimCommunityMigration(member.Id);
-        if (linked)
+        if (store.ClaimCommunityMigration(member.Id))
         {
             TempData[MemberSession.NoticeKey] = "community-linked";
             return RedirectToPage("/Account");
@@ -88,6 +119,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         if (!TryReadCommunityHandle(CommunityProfile, out var handle))
         {
             LoadAccount(member);
+            Nickname = CurrentNickname ?? SuggestedNickname;
             Message = "Enter a forum username of up to 64 characters or its Heroes Community profile link.";
             return Page();
         }
@@ -99,9 +131,13 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
     private void LoadAccount(Member member)
     {
         Email = member.Email;
+        CurrentNickname = member.Nickname;
         CommunityHandle = member.CommunityHandle;
-        AvailableCommunityHandle = CommunityHandle is null ? store.FindCommunityMigration(member.Id)?.Handle : null;
+        PendingCommunityHandle = CommunityHandle is null ? store.FindCommunityMigration(member.Id)?.Handle : null;
         SavedCommunityHandle = store.GetSavedCommunityProfile(member.Id);
+        SuggestedNickname = CurrentNickname is null && CommunityHandle is null
+            ? store.SuggestAvailableNickname(member.Id, SavedCommunityHandle)
+            : null;
         LinkedProviders = store.GetLinkedProviders(member.Id);
     }
 
@@ -152,8 +188,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         char.IsControl(value) || char.GetUnicodeCategory(value) is UnicodeCategory.Format
             or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
-    private Member? CurrentMember() =>
-        MemberSession.MemberId(User) is { } id ? store.FindMember(id) : null;
+    private Member? CurrentMember() => MemberSession.CurrentMember(HttpContext, store);
 
     private async Task<IActionResult> SignOutMemberAsync()
     {

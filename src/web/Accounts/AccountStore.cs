@@ -11,6 +11,11 @@ public sealed class AccountStore
     private const int ResendSeconds = 60;
     private const int PerAddressHourlyLimit = 5;
     private const int GlobalHourlyLimit = 240;
+    private const string MemberQuery = """
+        SELECT m.id, m.email, r.handle, n.nickname FROM members AS m
+        LEFT JOIN community_roster AS r ON r.claimed_member_id = m.id
+        LEFT JOIN member_nicknames AS n ON n.member_id = m.id
+        """;
 
     private readonly string directory;
     private readonly string connectionString;
@@ -56,6 +61,11 @@ public sealed class AccountStore
                 member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
                 handle TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS member_nicknames (
+                member_id TEXT PRIMARY KEY NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+                nickname TEXT NOT NULL,
+                nickname_key TEXT UNIQUE NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS external_logins (
                 provider TEXT NOT NULL,
                 subject TEXT NOT NULL,
@@ -79,7 +89,8 @@ public sealed class AccountStore
             """);
         schema.ExecuteNonQuery();
         using var version = Command(connection, transaction, "PRAGMA user_version;");
-        if (Convert.ToInt64(version.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
+        var schemaVersion = Convert.ToInt64(version.ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (schemaVersion == 0)
         {
             // The first release stored an expiry ten minutes after issuance.
             using var migrate = Command(connection, transaction, """
@@ -88,6 +99,26 @@ public sealed class AccountStore
                 """, ("$seconds", SignInLifetime.Seconds));
             migrate.ExecuteNonQuery();
         }
+        if (schemaVersion < 2)
+        {
+            using var nicknames = Command(connection, transaction, """
+                ALTER TABLE community_roster ADD COLUMN nickname_key TEXT;
+                ALTER TABLE community_roster ADD COLUMN auto_link INTEGER NOT NULL DEFAULT 0;
+                CREATE INDEX roster_by_nickname ON community_roster(nickname_key) WHERE nickname_key IS NOT NULL;
+                PRAGMA user_version = 2;
+                """);
+            nicknames.ExecuteNonQuery();
+        }
+
+        // Also picks up roster entries written by a previous app version during a rollback.
+        connection.CreateFunction("hw_nickname_key", (string handle) => LocalNickname.FromForumHandle(handle)?.Key,
+            isDeterministic: true);
+        using var keys = Command(connection, transaction, """
+            UPDATE community_roster SET nickname_key = hw_nickname_key(handle)
+            WHERE nickname_key IS NULL AND hw_nickname_key(handle) IS NOT NULL;
+            """);
+        keys.ExecuteNonQuery();
+        AttachApprovedProfiles(connection, transaction);
         transaction.Commit();
     }
 
@@ -228,6 +259,68 @@ public sealed class AccountStore
         return FindById(connection, null, id);
     }
 
+    public string? SuggestAvailableNickname(string memberId, string? savedCommunityHandle)
+    {
+        if (LocalNickname.FromForumHandle(savedCommunityHandle) is not { } name)
+            return null;
+
+        using var connection = Open();
+        return NicknameAvailability(connection, null, memberId, name.Key) is { Available: true } ? name.Display : null;
+    }
+
+    private static (string? PreviousKey, bool Available)? NicknameAvailability(
+        SqliteConnection connection, SqliteTransaction? transaction, string memberId, string key)
+    {
+        using var current = Command(connection, transaction, """
+            SELECT n.nickname_key,
+                   CASE WHEN n.nickname_key = $key THEN 1
+                        WHEN EXISTS (SELECT 1 FROM member_nicknames WHERE nickname_key = $key) THEN 0
+                        WHEN EXISTS (SELECT 1 FROM community_roster WHERE email = m.email AND nickname_key = $key) THEN 1
+                        WHEN EXISTS (SELECT 1 FROM community_roster WHERE nickname_key = $key) THEN 0
+                        ELSE 1 END
+            FROM members AS m
+            LEFT JOIN member_nicknames AS n ON n.member_id = m.id WHERE m.id = $id;
+            """, ("$id", memberId), ("$key", key));
+        using var reader = current.ExecuteReader();
+        if (!reader.Read())
+            return null;
+        return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1));
+    }
+
+    public NicknameResult SetNickname(string memberId, string? value)
+    {
+        if (LocalNickname.Parse(value) is not { } name)
+            return NicknameResult.Invalid;
+
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction(deferred: false);
+        if (NicknameAvailability(connection, transaction, memberId, name.Key) is not { } selection)
+            return NicknameResult.MemberNotFound;
+        if (!selection.Available)
+            return NicknameResult.Taken;
+
+        using var save = Command(connection, transaction, """
+            INSERT INTO member_nicknames (member_id, nickname, nickname_key) VALUES ($id, $name, $key)
+            ON CONFLICT(member_id) DO UPDATE SET nickname = excluded.nickname, nickname_key = excluded.nickname_key;
+            """, ("$id", memberId), ("$name", name.Display), ("$key", name.Key));
+        save.ExecuteNonQuery();
+
+        if (selection.PreviousKey is { } previousKey && previousKey != name.Key)
+        {
+            // A late forum import may have found this spelling occupied before its owner renamed.
+            using var waiting = Command(connection, transaction, """
+                SELECT r.email FROM community_roster AS r
+                LEFT JOIN member_nicknames AS n ON n.member_id = r.claimed_member_id
+                WHERE r.nickname_key = $key AND r.claimed_member_id IS NOT NULL AND n.member_id IS NULL
+                ORDER BY r.rowid LIMIT 1;
+                """, ("$key", previousKey));
+            if (waiting.ExecuteScalar() is string waitingEmail)
+                AttachApprovedProfiles(connection, transaction, waitingEmail);
+        }
+        transaction.Commit();
+        return NicknameResult.Saved;
+    }
+
     public ExternalLoginResult SignInExternal(
         string provider, string subject, string? email, bool emailIsTrusted, string? currentMemberId = null)
     {
@@ -242,12 +335,9 @@ public sealed class AccountStore
 
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
-        using var lookup = Command(connection, transaction, """
-            SELECT m.id, m.email, r.handle
-              FROM external_logins AS x JOIN members AS m ON x.member_id = m.id
-              LEFT JOIN community_roster AS r ON r.claimed_member_id = m.id
-             WHERE x.provider = $provider AND x.subject = $subject;
-            """, ("$provider", scheme), ("$subject", subject));
+        using var lookup = Command(connection, transaction, MemberQuery +
+            " JOIN external_logins AS x ON x.member_id = m.id WHERE x.provider = $provider AND x.subject = $subject;",
+            ("$provider", scheme), ("$subject", subject));
         var owner = ReadMember(lookup);
         if (owner is not null)
         {
@@ -289,7 +379,7 @@ public sealed class AccountStore
         return new(currentMemberId is null ? ExternalLoginStatus.SignedIn : ExternalLoginStatus.Linked, member);
     }
 
-    public int ImportCommunityRoster(IReadOnlyList<CommunityRosterEntry> entries)
+    public int ImportCommunityRoster(IReadOnlyList<CommunityRosterEntry> entries, bool confirmLegacyConsent = false)
     {
         ArgumentNullException.ThrowIfNull(entries);
         var emails = new HashSet<string>(StringComparer.Ordinal);
@@ -314,21 +404,34 @@ public sealed class AccountStore
             using var previous = Command(connection, transaction, """
                 SELECT email, handle_key FROM community_roster WHERE email = $email OR handle_key = $key;
                 """, ("$email", email), ("$key", handleKey));
+            bool existing;
             using (var reader = previous.ExecuteReader())
             {
-                if (reader.Read())
+                existing = reader.Read();
+                if (existing && (reader.GetString(0) != email || reader.GetString(1) != handleKey))
+                    throw new InvalidOperationException($"Roster entry {index + 1} conflicts with an existing record.");
+            }
+            if (existing)
+            {
+                // A routine replay must keep the consent terms of an old invitation.
+                if (confirmLegacyConsent)
                 {
-                    if (reader.GetString(0) != email || reader.GetString(1) != handleKey)
-                        throw new InvalidOperationException($"Roster entry {index + 1} conflicts with an existing record.");
-                    continue;
+                    using var consent = Command(connection, transaction, """
+                        UPDATE community_roster SET auto_link = 1 WHERE email = $email AND auto_link = 0;
+                        """, ("$email", email));
+                    consent.ExecuteNonQuery();
                 }
+                continue;
             }
 
             using var insert = Command(connection, transaction, """
-                INSERT INTO community_roster (email, handle, handle_key) VALUES ($email, $handle, $key);
-                """, ("$email", email), ("$handle", handle), ("$key", handleKey));
+                INSERT INTO community_roster (email, handle, handle_key, nickname_key, auto_link)
+                VALUES ($email, $handle, $key, $nickname_key, 1);
+                """, ("$email", email), ("$handle", handle), ("$key", handleKey),
+                ("$nickname_key", LocalNickname.FromForumHandle(handle)?.Key));
             added += insert.ExecuteNonQuery();
         }
+        AttachApprovedProfiles(connection, transaction);
         transaction.Commit();
         return added;
     }
@@ -338,7 +441,7 @@ public sealed class AccountStore
         using var connection = Open();
         using var pending = Command(connection, null, """
             SELECT r.handle FROM community_roster AS r JOIN members AS m ON m.email = r.email
-            WHERE m.id = $id AND r.claimed_member_id IS NULL;
+            WHERE m.id = $id AND r.claimed_member_id IS NULL AND r.auto_link = 0;
             """, ("$id", memberId));
         return pending.ExecuteScalar() is string handle ? new(handle) : null;
     }
@@ -380,12 +483,18 @@ public sealed class AccountStore
     public bool ClaimCommunityMigration(string memberId)
     {
         using var connection = Open();
-        using var claim = Command(connection, null, """
+        using var transaction = connection.BeginTransaction(deferred: false);
+        using var claim = Command(connection, transaction, """
             UPDATE community_roster SET claimed_member_id = $id
             WHERE email = (SELECT email FROM members WHERE id = $id)
-              AND (claimed_member_id IS NULL OR claimed_member_id = $id);
+              AND ((claimed_member_id IS NULL AND auto_link = 0) OR claimed_member_id = $id)
+            RETURNING email;
             """, ("$id", memberId));
-        return claim.ExecuteNonQuery() == 1;
+        if (claim.ExecuteScalar() is not string email)
+            return false;
+        AttachApprovedProfiles(connection, transaction, email);
+        transaction.Commit();
+        return true;
     }
 
     public IReadOnlyList<string> GetLinkedProviders(string memberId)
@@ -409,19 +518,13 @@ public sealed class AccountStore
 
     private static Member? FindByEmail(SqliteConnection connection, SqliteTransaction transaction, string email)
     {
-        using var query = Command(connection, transaction, """
-            SELECT m.id, m.email, r.handle FROM members AS m
-            LEFT JOIN community_roster AS r ON r.claimed_member_id = m.id WHERE m.email = $email;
-            """, ("$email", email));
+        using var query = Command(connection, transaction, MemberQuery + " WHERE m.email = $email;", ("$email", email));
         return ReadMember(query);
     }
 
     private static Member? FindById(SqliteConnection connection, SqliteTransaction? transaction, string id)
     {
-        using var query = Command(connection, transaction, """
-            SELECT m.id, m.email, r.handle FROM members AS m
-            LEFT JOIN community_roster AS r ON r.claimed_member_id = m.id WHERE m.id = $id;
-            """, ("$id", id));
+        using var query = Command(connection, transaction, MemberQuery + " WHERE m.id = $id;", ("$id", id));
         return ReadMember(query);
     }
 
@@ -430,7 +533,8 @@ public sealed class AccountStore
         using var reader = query.ExecuteReader();
         if (!reader.Read())
             return null;
-        return new Member(reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2));
+        return new Member(reader.GetString(0), reader.GetString(1),
+            reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));
     }
 
     private static Member CreateMember(SqliteConnection connection, SqliteTransaction transaction, string email)
@@ -439,7 +543,29 @@ public sealed class AccountStore
         using var create = Command(connection, transaction,
             "INSERT INTO members (id, email) VALUES ($id, $email);", ("$id", id), ("$email", email));
         create.ExecuteNonQuery();
-        return new(id, email, null);
+        AttachApprovedProfiles(connection, transaction, email);
+        return FindById(connection, transaction, id)!;
+    }
+
+    private static void AttachApprovedProfiles(SqliteConnection connection, SqliteTransaction transaction, string? email = null)
+    {
+        // Restrict a member signup to its indexed email; imports and startup repair all eligible rows together.
+        var scope = email is null ? "" : " AND r.email = $email";
+        using var attach = Command(connection, transaction, $"""
+            UPDATE community_roster AS r SET claimed_member_id = m.id
+            FROM members AS m
+            WHERE r.auto_link = 1 AND r.claimed_member_id IS NULL AND r.email = m.email{scope};
+
+            INSERT INTO member_nicknames (member_id, nickname, nickname_key)
+            SELECT r.claimed_member_id, r.handle, r.nickname_key FROM community_roster AS r
+            WHERE r.claimed_member_id IS NOT NULL AND r.nickname_key IS NOT NULL{scope}
+                AND NOT EXISTS (SELECT 1 FROM member_nicknames WHERE member_id = r.claimed_member_id)
+                AND NOT EXISTS (SELECT 1 FROM member_nicknames WHERE nickname_key = r.nickname_key)
+            ORDER BY r.rowid ON CONFLICT DO NOTHING;
+            """);
+        if (email is not null)
+            attach.Parameters.AddWithValue("$email", email);
+        attach.ExecuteNonQuery();
     }
 
     private SqliteConnection Open()

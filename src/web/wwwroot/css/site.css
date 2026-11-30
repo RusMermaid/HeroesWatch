@@ -150,7 +150,13 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     text-align: center;
     text-decoration: none;
 }
-.utility-nav small { font-weight: 400; }
+.utility-nav .member-link { max-width: 18rem; }
+.utility-nav .member-link > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .utility-icon { flex: 0 0 auto; width: 1.05em; height: 1.05em; }
 /* Equal outside columns keep the publication's name on the page centreline.
    The landscape occupies the left column; the latest edition occupies the right. */
@@ -737,14 +743,15 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 }
 @media (max-width: 40rem) {
     .utility-nav {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: .12rem .18rem;
         padding: .16rem .3rem;
     }
-    .utility-nav a { min-width: 0; padding: .22rem .55rem; min-height: 2.25rem; }
-    .utility-nav a:has(small) > span { display: grid; justify-items: center; width: max-content; line-height: 1.1; }
-    .utility-nav a:has(small) small { display: block; }
+    .utility-nav a {
+        flex: 0 0 calc((100% - .36rem) / 3);
+        min-width: 0;
+        padding: .22rem .55rem;
+        min-height: 2.25rem;
+    }
     /* Keep the lookout and the glass together above the publication title.
        The wide desktop composition is replaced by a dedicated mobile illustration. */
     .masthead {

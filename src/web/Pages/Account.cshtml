@@ -17,7 +17,43 @@
         <p class="account-message" role="status">@message</p>
     }
 
+    <details class="account-panel account-nickname account-nickname-edit" open="@(Model.CurrentNickname is null || Model.NicknameError is not null)">
+        <summary><h2>@(Model.CurrentNickname is null ? "Choose your nickname" : "Change nickname")</h2></summary>
+        <form method="post" asp-page-handler="SaveNickname" class="account-form">
+            <label asp-for="Nickname">Heroes Watch nickname</label>
+            <p class="account-option-status" id="nickname-hint">
+                @if (Model.CurrentNickname is null && Model.CommunityHandle is not null)
+                {
+                    <text>Your forum profile is already linked. Choose an available Heroes Watch nickname for the top menu.</text>
+                }
+                else if (Model.SuggestedNickname is not null && Model.Nickname == Model.SuggestedNickname && Model.NicknameError is null)
+                {
+                    <text>This suggestion comes from your private forum shortcut. Choose the name you want in the top menu.</text>
+                }
+                else
+                {
+                    <text>This name appears in the top menu when you sign in.</text>
+                }
+            </p>
+            <div class="account-nickname-row">
+                <input asp-for="Nickname" type="text" required maxlength="64" autocomplete="nickname"
+                       spellcheck="false" autocapitalize="none" aria-invalid="@(Model.NicknameError is null ? null : "true")"
+                       aria-describedby="@(Model.NicknameError is null ? "nickname-hint" : "nickname-hint nickname-error")">
+                <button class="account-action" type="submit">Save nickname</button>
+            </div>
+            @if (Model.NicknameError is not null)
+            {
+                <p class="account-field-error" id="nickname-error" role="alert">@Model.NicknameError</p>
+            }
+        </form>
+    </details>
+
     <dl class="account-summary">
+        @if (Model.CurrentNickname is not null)
+        {
+            <dt>Nickname</dt>
+            <dd class="account-address">@Model.CurrentNickname</dd>
+        }
         <dt>Verified email</dt>
         <dd class="account-address">@Model.Email</dd>
     </dl>
@@ -65,16 +101,16 @@
                 var profileUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}";
                 <p>Linked forum profile <a href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
             }
-            else if (Model.AvailableCommunityHandle is { Length: > 0 } availableHandle)
+            else if (Model.PendingCommunityHandle is { } invitation)
             {
-                <p>Heroes Community approved the profile <strong>@availableHandle</strong> for this email address.</p>
+                <p>Your earlier invitation to link the forum profile <strong>@invitation</strong> is waiting for your confirmation.</p>
                 <form method="post" asp-page-handler="ClaimCommunity">
                     <button class="account-action" type="submit">Link forum profile</button>
                 </form>
             }
             else
             {
-                <p>Forum profile transfers are available once Heroes Community approves the profile for this email address.</p>
+                <p>No approved forum profile matches your verified email.</p>
             }
 
             <div class="account-bookmark">

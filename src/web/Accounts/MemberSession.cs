@@ -30,6 +30,19 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
 
     internal static string? MemberId(ClaimsPrincipal user) => user.FindFirstValue(ClaimTypes.NameIdentifier);
 
+    internal static Member? CurrentMember(HttpContext context, AccountStore store)
+    {
+        if (context.User.Identity?.IsAuthenticated != true || MemberId(context.User) is not { } id)
+            return null;
+
+        if (!context.Items.TryGetValue(typeof(Member), out var current))
+        {
+            current = store.FindMember(id);
+            context.Items[typeof(Member)] = current;
+        }
+        return current as Member;
+    }
+
     private bool LocalDevelopment(HttpContext context) => environment.IsDevelopment() &&
         !context.Request.IsHttps && context.Connection.RemoteIpAddress is { } remote &&
         IPAddress.IsLoopback(remote) && (context.Request.Host.Host is "localhost" or "127.0.0.1" or "[::1]");
