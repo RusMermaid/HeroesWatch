@@ -244,11 +244,29 @@ internal static class AccountChecks
     {
         var display = stars.ToString(System.Globalization.CultureInfo.InvariantCulture);
         Expect(page.QuerySelector("#reputation-rank .account-reputation-count")?.TextContent.Trim() == display &&
-            page.QuerySelectorAll("#reputation-rank .reputation-star").Length == stars &&
-            page.QuerySelector(".utility-reputation")?.TextContent.Trim() == display &&
-            (page.QuerySelector("#reputation-rank .account-reputation-founder") is not null) == founder,
-            $"The personal account and menu must show the correct {stars}-star rank.");
+            page.QuerySelector("#reputation-details")?.TextContent.Contains("Founder", StringComparison.Ordinal) == founder,
+            "The profile shows the numeric reputation and explains a founder distinction only in the details.");
+        ExpectRankLine(page, "#reputation-rank", $"Reputation{display}★");
+        ExpectRankLine(page, ".utility-reputation", $"{display}★");
     }
+
+    private static void ExpectRankLine(IDocument page, string selector, string expected)
+    {
+        var row = page.QuerySelector(selector) ?? throw new InvalidOperationException($"Missing reputation row {selector}.");
+        var icons = row.QuerySelectorAll(".reputation-star");
+        Expect(icons.Length == 1 && icons[0].Closest("[aria-hidden=true]") is not null,
+            $"{selector} must contain one decorative reputation icon.");
+        var order = string.Concat(RankText(row).Where(c => !char.IsWhiteSpace(c)));
+        Expect(order == expected, $"{selector} must present the number before the single star.");
+    }
+
+    // CSS supplies the star's pixels. Include the element itself when checking DOM reading order.
+    private static string RankText(INode node) => node switch
+    {
+        IText text => text.Data,
+        IElement element when element.ClassList.Contains("reputation-star") => "★",
+        _ => string.Concat(node.ChildNodes.Select(RankText))
+    };
 
     private static async Task PostAccountFormAsync(
         TestBrowser browser, string handler, IReadOnlyList<KeyValuePair<string, string>>? fields = null)

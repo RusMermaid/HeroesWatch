@@ -48,7 +48,7 @@ The local moderator ledger uses verified member email to find an existing accoun
 
 Use the same service identity and stdin invocation shown above, replacing `accounts import-community --input -` with `accounts award-reputation --input -`. A signed nonzero number records an award or deduction. Repeating an identical event adds no points. The local ledger is independent of forum snapshots and account permissions.
 
-The Founder rank displays 117 reputation stars. Set `Reputation__FounderMemberId` in the website service environment to the existing verified founder account's immutable `members.id` (32 lowercase hexadecimal characters). The member keeps this rank across nickname and provider changes. Other members' ranks follow their forum stars and local quality-point awards.
+The Founder rank sets the local Reputation score to 117. Set `Reputation__FounderMemberId` in the website service environment to the existing verified founder account's immutable `members.id` (32 lowercase hexadecimal characters). The member keeps this rank across nickname and provider changes. Other members' ranks follow their forum stars and local quality-point awards.
 
 ## Existing shared services
 

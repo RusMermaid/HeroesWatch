@@ -195,6 +195,8 @@ def expect_nickname_in_navigation(browser, nickname, stars=2):
         expect(labels, [nickname], f"{path} visible account nickname")
         ranks = [element.text for element in response.page.select(".utility-reputation", inside=".utility-nav")]
         expect(ranks, [str(stars)], f"{path} signed-in reputation")
+        expect(len(response.page.select(".reputation-star", inside=".utility-reputation")), 1,
+               f"{path} one decorative reputation mark in the menu")
         expect("/login" in response.page.hrefs(".utility-nav"), False, f"{path} signed-in Login link")
 
 
@@ -228,7 +230,10 @@ def check_reputation_award_cli(browser, published, work, data_directory):
         account = browser.request("/account")
         expect(account.status, 200, "account reputation readback")
         expect([element.text for element in account.page.select("#reputation-local")], [points], "local QP")
-        expect(len(account.page.select(".reputation-star", inside="#reputation-rank")), stars, "local stars")
+        expect([element.text for element in account.page.select(".account-reputation-count", inside="#reputation-rank")],
+               [str(stars)], "local reputation number")
+        expect(len(account.page.select(".reputation-star", inside="#reputation-rank")), 1,
+               "one reputation mark even when the score is zero")
 
     initial = {"eventId": "fixture-grant", "email": OTHER_EMAIL, "points": 5, "reason": "Fixture review"}
     penalty = {"eventId": "fixture-penalty", "email": OTHER_EMAIL, "points": -8, "reason": "Fixture correction"}
@@ -428,8 +433,10 @@ def run(published):
             expect(forum_profiles(retained), [LATE_COMMUNITY_HANDLE], "verified forum link survives restart")
             expect([element.text for element in retained.page.select("#reputation-local")],
                    ["-3"], "CLI awards and penalties survive restart")
-            expect(len(retained.page.select(".reputation-star", inside="#reputation-rank")), 117,
-                   "the configured founder sees all 117 stars")
+            expect([element.text for element in retained.page.select(".account-reputation-count", inside="#reputation-rank")],
+                   ["117"], "configured founder reputation")
+            expect(len(retained.page.select(".reputation-star", inside="#reputation-rank")), 1,
+                   "the founder sees one reputation mark")
             expect_nickname_in_navigation(BrowserSession(base, other_session), other_name, stars=117)
             check_yandex_email_fallback(base, mail)
 

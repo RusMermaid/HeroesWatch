@@ -177,10 +177,10 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 .reputation-star {
     display: block;
     flex: 0 0 auto;
-    width: 1em;
-    aspect-ratio: 10 / 9;
-    mask: url("../images/accounts/hc-quality-star.png") center / 100% 100% no-repeat;
-    background: linear-gradient(145deg, #5c7691 4%, #2c496b 38%, #132d50 74%, #12223b);
+    width: 10px;
+    height: 9px;
+    mask: url("../images/accounts/hc-quality-star.png") center / contain no-repeat;
+    background-color: #1b375c;
 }
 /* Equal outside columns keep the publication's name on the page centreline.
    The landscape occupies the left column; the latest edition occupies the right. */
