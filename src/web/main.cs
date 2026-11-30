@@ -24,6 +24,9 @@ public static class Program
 
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton<CommunityReputationReader>();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<CommunityReputationRefreshQueue>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<CommunityReputationRefreshQueue>());
         builder.Services.AddSingleton<MemberSession>();
         builder.Services.AddSingleton<SignInMail>();
         builder.Services.AddSingleton<ExternalSignIn>();
@@ -74,6 +77,7 @@ public static class Program
             })
             .AddHeroesWatchExternalSignIn(builder.Configuration);
         builder.Services.AddAuthorization();
+        builder.Services.AddPublicAssetCompression();
         builder.Services.AddRazorPages();
         builder.Services.AddAntiforgery(options =>
         {
@@ -87,7 +91,7 @@ public static class Program
         var app = builder.Build();
 
         app.UseForwardedHeaders();
-        app.UseStaticFiles();
+        app.UsePublicAssets();
         app.UseRouting();
         app.Use(async (context, next) =>
         {

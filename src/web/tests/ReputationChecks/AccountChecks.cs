@@ -12,7 +12,7 @@ using static HeroesWatch.ReputationChecks.Program;
 
 namespace HeroesWatch.ReputationChecks;
 
-internal static class AccountChecks
+internal static partial class AccountChecks
 {
     internal static async Task RunAsync(string directory)
     {
@@ -30,9 +30,19 @@ internal static class AccountChecks
         store.AwardReputation([new("web-appearance", member.Email, 2, "Fixture review")]);
 
         var unavailable = false;
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var transport = new FixtureForum(profile =>
             unavailable ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) :
-                FixtureForum.Profile(profile, 12, profile == rosterHandle ? 4 : 2));
+                FixtureForum.Profile(profile, 12, profile == handle ? 3 : profile == rosterHandle ? 4 : 2),
+            async (source, token) =>
+            {
+                if (source == handle)
+                {
+                    readStarted.TrySetResult();
+                    await allowRead.Task.WaitAsync(token);
+                }
+            });
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             ApplicationName = typeof(AccountModel).Assembly.GetName().Name,
@@ -45,6 +55,8 @@ internal static class AccountChecks
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddSingleton(store);
         builder.Services.AddSingleton(new CommunityReputationReader(transport, clock));
+        builder.Services.AddSingleton<CommunityReputationRefreshQueue>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<CommunityReputationRefreshQueue>());
         builder.Services.AddSingleton<MemberSession>();
         builder.Services.AddSingleton<SignInMail>();
         builder.Services.AddSingleton<ExternalSignIn>();
@@ -66,6 +78,7 @@ internal static class AccountChecks
             return Results.NoContent();
         });
         await app.StartAsync();
+        var queue = app.Services.GetRequiredService<CommunityReputationRefreshQueue>();
         using var client = app.GetTestClient();
         client.BaseAddress = new Uri("https://heroeswatch.example.test");
 
@@ -73,19 +86,33 @@ internal static class AccountChecks
         using (var protectedResponse = await outsider.GetAsync("/account"))
             Expect(protectedResponse.StatusCode == HttpStatusCode.Redirect,
                 "A signed-out visitor cannot read the private account.");
-        Expect((await outsider.PageAsync("/")).QuerySelector(".utility-reputation") is null,
-            "The signed-out menu shows no member's reputation.");
+        var visitorPage = await outsider.PageAsync("/");
+        Expect(visitorPage.QuerySelector(".utility-nav > a[href='/login']")?.TextContent.Trim() == "Login" &&
+            visitorPage.QuerySelector(".utility-nav a[href='/account'], .utility-nav .reputation-star") is null,
+            "The signed-out visitor has a direct Login link and no personal reputation.");
 
         var browser = await TestBrowser.SignInAsync(client, member.Id);
         var profile = await browser.PageAsync("/account");
-        Expect(profile.QuerySelector("h1")?.TextContent.Trim() == "My profile" &&
-            profile.Title?.StartsWith("My profile", StringComparison.Ordinal) == true &&
+        Expect(profile.QuerySelector("h1")?.TextContent.Trim() == "Account settings" &&
+            profile.Title?.StartsWith("Account settings", StringComparison.Ordinal) == true &&
             profile.QuerySelector("#reputation-heading")?.TextContent.Trim() == "Reputation",
             "The signed-in landing page identifies the personal profile and its reputation.");
         using (var csrf = await browser.PostAsync("/account?handler=FollowReputation", [new("handle", handle)]))
             Expect(csrf.StatusCode == HttpStatusCode.BadRequest, "The consent action requires an antiforgery token.");
         await PostAccountFormAsync(browser, "SaveCommunityProfile", [new("CommunityProfile", handle)]);
-        var bookmarked = await browser.PageAsync("/account");
+        try
+        {
+            var fastProfile = await browser.PageAsync("/account").WaitAsync(TimeSpan.FromSeconds(3));
+            await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            ExpectRank(fastProfile, 4);
+            Expect(fastProfile.QuerySelector("#reputation-total") is null,
+                "Account settings return local reputation immediately while the forum response is held.");
+        }
+        finally
+        {
+            allowRead.TrySetResult();
+        }
+        var bookmarked = await browser.SettledAccountAsync(queue);
         Expect(transport.Calls == 1 && bookmarked.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle &&
             bookmarked.QuerySelector(".account-verified-community") is null,
             "Visiting the profile reads its saved public shortcut without another click or a verified identity claim.");
@@ -97,10 +124,10 @@ internal static class AccountChecks
             "Saving a nickname preserves the followed source and uses the cached reading.");
         Expect(followed.QuerySelector("#reputation-local")?.TextContent.Trim() == "+2" &&
             followed.QuerySelector("#reputation-forum")?.TextContent.Contains("12") == true &&
-            followed.QuerySelector("#reputation-forum .account-forum-stars")?.TextContent.Trim() == "2 red stars" &&
+            followed.QuerySelector("#reputation-forum .account-forum-stars")?.TextContent.Trim() == "3 red stars" &&
             followed.QuerySelector("#reputation-total")?.TextContent.Trim() == "14",
             "The account displays local points, the independent score and stars, and the combined total.");
-        ExpectRank(followed, 4);
+        ExpectRank(followed, 5);
         Expect(followed.QuerySelector("details:not([open]) #reputation-forum") is not null,
             "Raw forum reputation is kept in the collapsed source details on a normal profile visit.");
 
@@ -110,10 +137,11 @@ internal static class AccountChecks
             "The public pages do not expose the saved reputation source or its account panel.");
         clock.Advance(TimeSpan.FromHours(24));
         unavailable = true;
-        var stale = await browser.PageAsync("/account");
+        await CheckAnonymousReadingAsync(store, outsider, member, transport, queue, expectedReputation: 4);
+        var stale = await browser.SettledAccountAsync(queue);
         Expect(transport.Calls == 2 && stale.QuerySelector("#reputation-total")?.TextContent.Trim() == "14",
             "A failed scheduled fetch leaves the last good combined value visible.");
-        ExpectRank(stale, 4);
+        ExpectRank(stale, 5);
 
         await PostAccountFormAsync(browser, "StopReputation");
         var stopped = await browser.PageAsync("/account");
@@ -130,7 +158,7 @@ internal static class AccountChecks
         ExpectRank(await browser.PageAsync("/account"), 4);
         Expect(transport.Calls == 2, "Later visits honour the pause even when the source would be due.");
         var approvedBrowser = await TestBrowser.SignInAsync(client, verified.Id);
-        var noReading = await approvedBrowser.PageAsync("/account");
+        var noReading = await approvedBrowser.SettledAccountAsync(queue);
         Expect(transport.Calls == 3 && noReading.QuerySelector("#reputation-total") is null &&
             noReading.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == rosterHandle &&
             noReading.QuerySelector("#reputation-forum")?.TextContent.Trim() == "Unavailable",
@@ -139,7 +167,7 @@ internal static class AccountChecks
 
         clock.Advance(TimeSpan.FromDays(1));
         unavailable = false;
-        var approved = await approvedBrowser.PageAsync("/account");
+        var approved = await approvedBrowser.SettledAccountAsync(queue);
         Expect(transport.Calls == 4 && approved.QuerySelector(".account-verified-community") is not null &&
             approved.QuerySelector(".account-reputation-profile") is not null,
             "The automatically followed approved source is updated after a later successful reading.");
@@ -155,7 +183,7 @@ internal static class AccountChecks
 
         var founderBrowser = await TestBrowser.SignInAsync(client, founder.Id);
         unavailable = true;
-        var founderPending = await founderBrowser.PageAsync("/account");
+        var founderPending = await founderBrowser.SettledAccountAsync(queue);
         ExpectRank(founderPending, 117, founder: true);
         Expect(founderPending.QuerySelector("#reputation-total") is null &&
             founderPending.QuerySelector("#reputation-forum")?.TextContent.Trim() == "Unavailable",
@@ -163,7 +191,7 @@ internal static class AccountChecks
 
         unavailable = false;
         clock.Advance(TimeSpan.FromHours(2));
-        var founderRead = await founderBrowser.PageAsync("/account");
+        var founderRead = await founderBrowser.SettledAccountAsync(queue);
         ExpectRank(founderRead, 117, founder: true);
         Expect(founderRead.QuerySelector("#reputation-local")?.TextContent.Trim() == "0" &&
             founderRead.QuerySelector("#reputation-forum .account-forum-stars")?.TextContent.Trim() == "4 red stars" &&
@@ -174,28 +202,37 @@ internal static class AccountChecks
         await PostAccountFormAsync(browser, "FollowReputation", [new("handle", handle)]);
         Expect((await browser.PageAsync("/account")).QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle,
             "The member can resume a deliberately paused source.");
-        await CheckNicknameChoicesAsync(store, client, transport, directory);
+        await browser.SettledAccountAsync(queue);
+        await CheckPublicPagesAsync(store, outsider, founderBrowser, approvedBrowser, founder, verified, transport);
+        await CheckNicknameChoicesAsync(store, client, transport, directory, queue);
         await app.StopAsync();
     }
 
     private static async Task CheckNicknameChoicesAsync(AccountStore store, HttpClient client, FixtureForum transport,
-        string directory)
+        string directory, CommunityReputationRefreshQueue queue)
     {
         var initialCalls = transport.Calls;
-        // A pre-reputation account had a nickname and no decision about a forum source.
-        var legacy = AddMember(store, "legacy@example.test");
+        // A rolled-back binary can add a private nickname without creating a public profile row.
+        var legacyId = Guid.NewGuid().ToString("N");
         using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
                { DataSource = Path.Combine(directory, "accounts.sqlite3") }.ToString()))
         {
             db.Open();
             using var insert = db.CreateCommand();
-            insert.CommandText = "INSERT INTO member_nicknames(member_id, nickname, nickname_key) VALUES ($id, 'Legacy Scout', 'LEGACY SCOUT')";
-            insert.Parameters.AddWithValue("$id", legacy.Id);
+            insert.CommandText = """
+                INSERT INTO members(id, email) VALUES ($id, 'legacy@example.test');
+                INSERT INTO member_nicknames(member_id, nickname, nickname_key) VALUES ($id, 'Legacy Scout', 'LEGACY SCOUT');
+                """;
+            insert.Parameters.AddWithValue("$id", legacyId);
             insert.ExecuteNonQuery();
         }
-        var legacyBrowser = await TestBrowser.SignInAsync(client, legacy.Id);
+        store.Initialize();
+        Expect(store.GetPublicProfileForMember(legacyId) is { } repaired && repaired.DisplayName != "Legacy Scout" &&
+            store.GetPublicProfileByHandle(repaired.Handle) == repaired,
+            "Startup backfills a missing URL without disclosing the old private nickname.");
+        var legacyBrowser = await TestBrowser.SignInAsync(client, legacyId);
         ExpectRank(await legacyBrowser.PageAsync("/account"), 2);
-        Expect(transport.Calls == initialCalls && store.GetReputation(legacy.Id).FollowedHandle is null,
+        Expect(transport.Calls == initialCalls && store.GetReputation(legacyId).FollowedHandle is null,
             "Opening a legacy local nickname alone never sends it to the forum.");
 
         var fresh = AddMember(store, "onboarding@example.test");
@@ -204,7 +241,7 @@ internal static class AccountChecks
         Expect(profile.QuerySelector("input[type=checkbox][name=FollowNicknameReputation][checked]") is not null,
             "An eligible new nickname can be used as the initial forum source in the same save.");
         await PostAccountFormAsync(browser, "SaveNickname", [new("Nickname", "Harbour Lookout")]);
-        var saved = await browser.PageAsync("/account");
+        var saved = await browser.SettledAccountAsync(queue);
         Expect(store.GetReputation(fresh.Id).FollowedHandle == "Harbour Lookout" && transport.Calls == initialCalls + 1 &&
             saved.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == "Harbour Lookout",
             "The ordinary nickname form reads the chosen public name with no extra setup.");
@@ -212,7 +249,7 @@ internal static class AccountChecks
         var optedOut = AddMember(store, "local-only@example.test");
         store.SaveCommunityProfile(optedOut.Id, "Saved Lookout");
         var localBrowser = await TestBrowser.SignInAsync(client, optedOut.Id);
-        var firstVisit = await localBrowser.PageAsync("/account");
+        var firstVisit = await localBrowser.SettledAccountAsync(queue);
         Expect(firstVisit.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == "Saved Lookout" &&
             firstVisit.QuerySelector("input[type=checkbox][name=FollowNicknameReputation][checked]") is not null &&
             transport.Calls == initialCalls + 2, "An existing shortcut can be disconnected while choosing the initial nickname.");
@@ -246,18 +283,17 @@ internal static class AccountChecks
         Expect(page.QuerySelector("#reputation-rank .account-reputation-count")?.TextContent.Trim() == display &&
             page.QuerySelector("#reputation-details")?.TextContent.Contains("Founder", StringComparison.Ordinal) == founder,
             "The profile shows the numeric reputation and explains a founder distinction only in the details.");
-        ExpectRankLine(page, "#reputation-rank", $"Reputation{display}★");
-        ExpectRankLine(page, ".utility-reputation", $"{display}★");
-    }
-
-    private static void ExpectRankLine(IDocument page, string selector, string expected)
-    {
-        var row = page.QuerySelector(selector) ?? throw new InvalidOperationException($"Missing reputation row {selector}.");
+        var row = page.QuerySelector("#reputation-rank") ?? throw new InvalidOperationException("Missing reputation row.");
         var icons = row.QuerySelectorAll(".reputation-star");
         Expect(icons.Length == 1 && icons[0].Closest("[aria-hidden=true]") is not null,
-            $"{selector} must contain one decorative reputation icon.");
+            "The profile must contain one decorative reputation icon.");
         var order = string.Concat(RankText(row).Where(c => !char.IsWhiteSpace(c)));
-        Expect(order == expected, $"{selector} must present the number before the single star.");
+        Expect(order == $"Reputation{display}★", "The profile must present the number before the single star.");
+        var accountLinks = page.QuerySelectorAll(".utility-nav > .member-link");
+        Expect(accountLinks.Length == 1 && accountLinks[0].QuerySelector(".utility-nickname") is not null &&
+            accountLinks[0].QuerySelector("a,button,input,select,textarea,summary,[tabindex],[role=link],[role=button]") is null &&
+            page.QuerySelector(".utility-nav .reputation-star, .utility-nav .utility-reputation") is null,
+            "A member's menu has one plain profile link without a nested control or a reputation count.");
     }
 
     // CSS supplies the star's pixels. Include the element itself when checking DOM reading order.
@@ -290,14 +326,14 @@ internal static class AccountChecks
             $"The {handler} form should redirect to the account after saving.");
     }
 
-    private sealed class TestBrowser(HttpClient client)
+    private sealed class TestBrowser(HttpClient client, string? memberId = null)
     {
         private readonly CookieContainer cookies = new();
         internal Uri BaseAddress => client.BaseAddress!;
 
         internal static async Task<TestBrowser> SignInAsync(HttpClient client, string id)
         {
-            var browser = new TestBrowser(client);
+            var browser = new TestBrowser(client, id);
             using var response = await browser.PostAsync($"/test/sign-in/{id}", []);
             Expect(response.StatusCode == HttpStatusCode.NoContent, "The isolated fixture should sign in its member.");
             return browser;
@@ -308,6 +344,14 @@ internal static class AccountChecks
             using var response = await GetAsync(path);
             Expect(response.StatusCode == HttpStatusCode.OK, $"{path} should return its rendered page.");
             return await new HtmlParser().ParseDocumentAsync(await response.Content.ReadAsStringAsync());
+        }
+
+        internal async Task<IDocument> SettledAccountAsync(CommunityReputationRefreshQueue queue)
+        {
+            await PageAsync("/account");
+            await queue.WaitForPendingAsync(memberId ?? throw new InvalidOperationException("Expected a signed-in fixture member."))
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            return await PageAsync("/account");
         }
 
         internal Task<HttpResponseMessage> GetAsync(string path) => SendAsync(HttpMethod.Get, path);

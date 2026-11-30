@@ -184,33 +184,45 @@ def check_provider_entry(base):
                                f"{provider} sign-in proof cookie")
 
 
-def expect_nickname_in_navigation(browser, nickname, stars=2):
+def expect_nickname_in_navigation(browser, nickname):
     for path in ("/", "/news", "/account"):
         response = browser.request(path)
         expect(response.status, 200, path)
-        links = [link.attrs.get("aria-label") for link in response.page.select("a", inside=".utility-nav")
-                 if link.attrs.get("href") == "/account"]
-        expect(links, [nickname], f"{path} accessible account link name")
+        links = response.page.select(".member-link", inside=".utility-nav")
+        expect(len(links), 1, f"{path} a single account destination")
+        link = links[0]
+        expect(link.parent.matches(".utility-nav"), True, f"{path} direct profile link")
+        expect(link.attrs.get("aria-label", link.text), nickname, f"{path} accessible account link name")
+        expect(link.text, nickname, f"{path} profile link contains only the nickname")
+        href = link.attrs["href"]
+        if nickname == "Choose nickname":
+            expect(href, "/account", f"{path} choose a nickname in private settings")
+        else:
+            expect(href.startswith("/u/hero/"), True, f"{path} named profile is public")
+            if path == "/account":
+                expect(href in response.page.hrefs("#main-content"), True, "settings link to the same public profile")
         labels = [element.text for element in response.page.select(".utility-nickname", inside=".utility-nav")]
         expect(labels, [nickname], f"{path} visible account nickname")
-        ranks = [element.text for element in response.page.select(".utility-reputation", inside=".utility-nav")]
-        expect(ranks, [str(stars)], f"{path} signed-in reputation")
-        expect(len(response.page.select(".reputation-star", inside=".utility-reputation")), 1,
-               f"{path} one decorative reputation mark in the menu")
+        expect(response.page.select(".reputation-star", inside=".utility-nav"), [], f"{path} reputation is in the profile")
         expect("/login" in response.page.hrefs(".utility-nav"), False, f"{path} signed-in Login link")
 
 
 def forum_profiles(response, *, private_shortcut=False):
-    handles = []
+    destinations = []
     for link in response.page.select("a", inside="#main-content"):
-        if link.inside(".account-reputation") or link.inside(".account-bookmark") != private_shortcut:
-            continue
         destination = urlsplit(link.attrs.get("href", ""))
         if (destination.hostname, destination.path) != ("heroescommunity.com", "/member.php3"):
             continue
         query = parse_qs(destination.query)
         if query.get("action") == ["viewprofile"]:
-            handles.extend(query.get("UserName", []))
+            destinations.extend(query.get("UserName", []))
+    if private_shortcut:
+        labels = response.page.select("strong", inside=".account-bookmark") + response.page.select("a", inside=".account-bookmark")
+    else:
+        labels = response.page.select(".account-verified-community")
+    handles = [label.text for label in labels]
+    for handle in handles:
+        expect(destinations.count(handle), 1, "a displayed forum identity has one direct external link")
     return handles
 
 
@@ -349,7 +361,7 @@ def check_email_and_roster(base, mail, published, work, data):
     account = reader.request("/account")
     expect(account.status, 200, "member account page")
     expect([title.text for title in account.page.select("h1", inside="#main-content")],
-           ["My profile"], "successful sign-in lands on the personal profile")
+           ["Account settings"], "successful sign-in lands on private account settings")
     expect([link.text for link in account.page.select(".account-reputation-profile")],
            [COMMUNITY_HANDLE], "approved forum profile is selected on that first visit")
     expect_member_cookie(account)
@@ -437,7 +449,15 @@ def run(published):
                    ["117"], "configured founder reputation")
             expect(len(retained.page.select(".reputation-star", inside="#reputation-rank")), 1,
                    "the founder sees one reputation mark")
-            expect_nickname_in_navigation(BrowserSession(base, other_session), other_name, stars=117)
+            expect_nickname_in_navigation(BrowserSession(base, other_session), other_name)
+            public_url = retained.page.select(".member-link", inside=".utility-nav")[0].attrs["href"]
+            public = BrowserSession(base).request(public_url)
+            expect(public.status, 200, "a guest can open the founder profile directly")
+            expect([heading.text for heading in public.page.select("h1", inside="#main-content")], [other_name],
+                   "public founder name")
+            expect([count.text for count in public.page.select(".hero-profile-reputation-count")], ["117"],
+                   "public founder Reputation")
+            expect(OTHER_EMAIL in main_page_text(public), False, "a public profile never exposes the verified email")
             check_yandex_email_fallback(base, mail)
 
 

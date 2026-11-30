@@ -10,6 +10,10 @@
 
 <div class="account-page">
     <h1 class="section-heading">Login</h1>
+    @if (!Model.AwaitingCode && Model.PendingProvider is null)
+    {
+        <p class="account-footnote">Every member has a public profile showing their Heroes Watch nickname and Reputation. Email and sign-in details are private.</p>
+    }
 
     @if (Model.Message is { Length: > 0 } message)
     {
@@ -151,7 +155,7 @@
 
     <section class="account-panel account-community" aria-labelledby="community-heading">
         <h2 id="community-heading"><partial name="_CommunityBrand" /></h2>
-        <p>An approved Heroes Community profile links automatically when you verify its email. If its forum name is available, it becomes your starting nickname. Set or change your nickname in Account.</p>
+        <p>An approved Heroes Community profile links automatically when you verify its email. If its forum name is available, it becomes your starting nickname. You can choose a different nickname in Account settings.</p>
     </section>
     <p class="account-footnote"><a asp-page="/Privacy">Privacy and account data</a></p>
 </div>

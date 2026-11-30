@@ -1,0 +1,23 @@
+@page "/u/hero/{handle}"
+@using System.Globalization
+@model HeroesWatch.Web.Pages.HeroProfileModel
+@{
+    ViewData["Title"] = Model.Profile.DisplayName;
+}
+
+<div class="hero-profile">
+    <h1 class="section-heading" dir="auto">@Model.Profile.DisplayName</h1>
+
+    <section class="hero-profile-reputation" aria-labelledby="reputation-heading">
+        <h2 id="reputation-heading">Reputation</h2>
+        <div class="hero-profile-reputation-value">
+            <span class="hero-profile-reputation-count">@Model.Profile.Reputation.ToString("N0", CultureInfo.InvariantCulture)</span>
+            <span class="reputation-star" aria-hidden="true"></span>
+        </div>
+    </section>
+
+    @if (Model.CanEdit)
+    {
+        <a class="hero-profile-settings" asp-page="/Account">Account settings</a>
+    }
+</div>

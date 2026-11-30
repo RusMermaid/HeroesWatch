@@ -1,6 +1,7 @@
 namespace HeroesWatch.Web.Accounts;
 
-public sealed record Member(string Id, string Email, string? CommunityHandle, string? Nickname = null);
+public sealed record Member(string Id, string Email, string? CommunityHandle, string? Nickname = null,
+    string? PublicHandle = null);
 
 public enum NicknameResult
 {

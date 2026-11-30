@@ -12,9 +12,10 @@ public sealed partial class AccountStore
     private const int PerAddressHourlyLimit = 5;
     private const int GlobalHourlyLimit = 240;
     private const string MemberQuery = """
-        SELECT m.id, m.email, r.handle, n.nickname FROM members AS m
+        SELECT m.id, m.email, r.handle, n.nickname, p.canonical_handle FROM members AS m
         LEFT JOIN community_roster AS r ON r.claimed_member_id = m.id
         LEFT JOIN member_nicknames AS n ON n.member_id = m.id
+        LEFT JOIN member_public_profiles AS p ON p.member_id = m.id
         """;
 
     private readonly string directory;
@@ -120,6 +121,9 @@ public sealed partial class AccountStore
             WHERE nickname_key IS NULL AND hw_nickname_key(handle) IS NOT NULL;
             """);
         keys.ExecuteNonQuery();
+        if (schemaVersion < 3)
+            MigratePublicProfiles(connection, transaction);
+        RepairMissingPublicProfiles(connection, transaction);
         AttachApprovedProfiles(connection, transaction);
         InitializeReputation(connection, transaction);
         transaction.Commit();
@@ -316,6 +320,7 @@ public sealed partial class AccountStore
             ON CONFLICT(member_id) DO UPDATE SET nickname = excluded.nickname, nickname_key = excluded.nickname_key;
             """, ("$id", memberId), ("$name", name.Display), ("$key", name.Key));
         save.ExecuteNonQuery();
+        PublishNickname(connection, transaction, memberId, name.Display);
 
         if (selection.PreviousKey is { } previousKey && previousKey != name.Key)
         {
@@ -561,7 +566,8 @@ public sealed partial class AccountStore
         if (!reader.Read())
             return null;
         return new Member(reader.GetString(0), reader.GetString(1),
-            reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));
+            reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4));
     }
 
     private static Member CreateMember(SqliteConnection connection, SqliteTransaction transaction, string email)
@@ -570,6 +576,7 @@ public sealed partial class AccountStore
         using var create = Command(connection, transaction,
             "INSERT INTO members (id, email) VALUES ($id, $email);", ("$id", id), ("$email", email));
         create.ExecuteNonQuery();
+        CreatePublicProfile(connection, transaction, id, null);
         AttachApprovedProfiles(connection, transaction, email);
         return FindById(connection, transaction, id)!;
     }
@@ -582,17 +589,30 @@ public sealed partial class AccountStore
             UPDATE community_roster AS r SET claimed_member_id = m.id
             FROM members AS m
             WHERE r.auto_link = 1 AND r.claimed_member_id IS NULL AND r.email = m.email{scope};
-
+            """);
+        using var assignNicknames = Command(connection, transaction, $"""
             INSERT INTO member_nicknames (member_id, nickname, nickname_key)
             SELECT r.claimed_member_id, r.handle, r.nickname_key FROM community_roster AS r
             WHERE r.claimed_member_id IS NOT NULL AND r.nickname_key IS NOT NULL{scope}
                 AND NOT EXISTS (SELECT 1 FROM member_nicknames WHERE member_id = r.claimed_member_id)
                 AND NOT EXISTS (SELECT 1 FROM member_nicknames WHERE nickname_key = r.nickname_key)
-            ORDER BY r.rowid ON CONFLICT DO NOTHING;
+            ORDER BY r.rowid ON CONFLICT DO NOTHING
+            RETURNING member_id, nickname;
             """);
         if (email is not null)
+        {
             attach.Parameters.AddWithValue("$email", email);
+            assignNicknames.Parameters.AddWithValue("$email", email);
+        }
         attach.ExecuteNonQuery();
+        var assigned = new List<(string MemberId, string Nickname)>();
+        using (var reader = assignNicknames.ExecuteReader())
+        {
+            while (reader.Read())
+                assigned.Add((reader.GetString(0), reader.GetString(1)));
+        }
+        foreach (var member in assigned)
+            PublishNickname(connection, transaction, member.MemberId, member.Nickname);
     }
 
     private SqliteConnection Open()
