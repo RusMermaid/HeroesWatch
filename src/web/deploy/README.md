@@ -48,6 +48,8 @@ The local moderator ledger uses verified member email to find an existing accoun
 
 Use the same service identity and stdin invocation shown above, replacing `accounts import-community --input -` with `accounts award-reputation --input -`. A signed nonzero number records an award or deduction. Repeating an identical event adds no points. The local ledger is independent of forum snapshots and account permissions.
 
+The Founder rank displays 117 reputation stars. Set `Reputation__FounderMemberId` in the website service environment to the existing verified founder account's immutable `members.id` (32 lowercase hexadecimal characters). The member keeps this rank across nickname and provider changes. Other members' ranks follow their forum stars and local quality-point awards.
+
 ## Existing shared services
 
 Xray already owns public port 443 for VPN traffic. Do not replace that listener or its client configuration. The website HTTPS path is domain SNI -> Xray TLS -> nginx on `127.0.0.1:18081` -> ASP.NET Core on `127.0.0.1:5080`. The existing IP certificate stays first and the existing download fallback stays on port 18080.

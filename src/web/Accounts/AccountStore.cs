@@ -20,12 +20,14 @@ public sealed partial class AccountStore
     private readonly string directory;
     private readonly string connectionString;
     private readonly TimeProvider clock;
+    private readonly string? founderMemberId;
 
-    public AccountStore(string dataDirectory, TimeProvider? clock = null)
+    public AccountStore(string dataDirectory, TimeProvider? clock = null, string? founderMemberId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
         directory = Path.GetFullPath(dataDirectory);
         this.clock = clock ?? TimeProvider.System;
+        this.founderMemberId = Guid.TryParseExact(founderMemberId, "N", out _) ? founderMemberId : null;
         connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = Path.Combine(directory, "accounts.sqlite3"),
@@ -288,7 +290,7 @@ public sealed partial class AccountStore
         return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.GetBoolean(1));
     }
 
-    public NicknameResult SetNickname(string memberId, string? value, bool followPublicReputationIfUnnamed = false,
+    public NicknameResult SetNickname(string memberId, string? value, bool? followPublicReputationIfUnnamed = null,
         string? expectedCommunityHandle = null)
     {
         if (LocalNickname.Parse(value) is not { } name)
@@ -300,9 +302,14 @@ public sealed partial class AccountStore
             return NicknameResult.MemberNotFound;
         if (!selection.Available)
             return NicknameResult.Taken;
-        if (followPublicReputationIfUnnamed && (selection.PreviousKey is not null ||
-            !FollowFromOnboarding(connection, transaction, memberId, name.Display, expectedCommunityHandle)))
-            return NicknameResult.InvalidCommunityHandle;
+        if (selection.PreviousKey is null)
+        {
+            if (followPublicReputationIfUnnamed is false)
+                SetFollow(connection, transaction, memberId, null);
+            if (followPublicReputationIfUnnamed is true &&
+                !FollowFromOnboarding(connection, transaction, memberId, name.Display, expectedCommunityHandle))
+                return NicknameResult.InvalidCommunityHandle;
+        }
 
         using var save = Command(connection, transaction, """
             INSERT INTO member_nicknames (member_id, nickname, nickname_key) VALUES ($id, $name, $key)
@@ -471,6 +478,12 @@ public sealed partial class AccountStore
             throw new ArgumentException("Invalid forum handle.", nameof(handle));
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
+        if (value is not null)
+        {
+            value = FindForumHandleSpelling(connection, transaction, memberId, value) ?? value;
+            if (CanImportForumReputation(value))
+                ReplaceFollowedShortcut(connection, transaction, memberId, value);
+        }
         WriteSavedProfile(connection, transaction, memberId, value);
         WithdrawIneligibleFollows(connection, transaction, memberId);
         transaction.Commit();
@@ -588,6 +601,7 @@ public sealed partial class AccountStore
         try
         {
             connection.Open();
+            connection.CreateCollation("hw_forum_handle", CompareForumHandles);
             return connection;
         }
         catch

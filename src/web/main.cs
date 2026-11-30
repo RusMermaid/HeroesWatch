@@ -14,7 +14,7 @@ public static class Program
 
         builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
         var dataDirectory = AccountPaths.DataDirectory(builder.Configuration, builder.Environment);
-        var store = new AccountStore(dataDirectory);
+        var store = new AccountStore(dataDirectory, founderMemberId: builder.Configuration["Reputation:FounderMemberId"]);
         store.Initialize();
         if (accountCommand)
         {

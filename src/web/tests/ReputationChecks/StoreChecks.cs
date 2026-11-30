@@ -6,7 +6,7 @@ namespace HeroesWatch.ReputationChecks;
 internal static class StoreChecks
 {
     private const string MemberEmail = "Scout@example.test";
-    private const string SavedHandle = "Silver Scout";
+    private const string SavedHandle = "Éclaireur";
 
     public static async Task RunAsync(string directory)
     {
@@ -14,13 +14,14 @@ internal static class StoreChecks
         var store = new AccountStore(directory, clock);
         store.Initialize();
         var member = AddMember(store, MemberEmail);
-        Expect(store.GetReputation(member.Id) is { LocalPoints: 0, TotalPoints: 0, FollowedHandle: null },
-            "A new account has zero local points and no external source.");
+        Expect(store.GetReputation(member.Id) is { LocalPoints: 0, TotalPoints: 0, FollowedHandle: null, Stars: 2, IsFounder: false },
+            "A new account starts with two reputation stars, zero local points and no external source.");
+        CheckStarProgression();
         Expect(!store.SetReputationFollow(member.Id, "Unselected Profile"),
             "The member must select their existing shortcut or approved profile before following.");
 
         store.SaveCommunityProfile(member.Id, SavedHandle);
-        Expect(store.GetReputation(member.Id).FollowedHandle is null, "A private bookmark is not consent.");
+        Expect(store.GetReputation(member.Id).FollowedHandle is null, "Saving a private bookmark does no network work by itself.");
         Expect(store.SetNickname(member.Id, "Evening Scout", true, "Other Saved Handle") ==
             NicknameResult.InvalidCommunityHandle, "Stale consent to a different shortcut is refused.");
         Expect(store.FindMember(member.Id)?.Nickname is null, "Stale consent cannot set the nickname.");
@@ -29,8 +30,8 @@ internal static class StoreChecks
         Expect(store.FindMember(member.Id) is { Nickname: "Evening Scout", CommunityHandle: null },
             "Public reputation never verifies the forum identity.");
         Expect(store.GetSavedCommunityProfile(member.Id) == SavedHandle, "The chosen shortcut stays private.");
-        Expect(store.GetReputation(member.Id) is { LocalPoints: 0, TotalPoints: null, Forum: null } unknown &&
-            unknown.FollowedHandle == SavedHandle, "Unknown forum points cannot be added as a real zero.");
+        Expect(store.GetReputation(member.Id) is { LocalPoints: 0, TotalPoints: null, Forum: null, Stars: 2 } unknown &&
+            unknown.FollowedHandle == SavedHandle, "The local starting rank appears while the unknown forum total waits.");
 
         var newcomer = AddMember(store, "newcomer@example.test");
         Expect(store.SetNickname(newcomer.Id, "Fresh Lookout", true) == NicknameResult.Saved &&
@@ -49,16 +50,44 @@ internal static class StoreChecks
             retained.Forum is { QualityPoints: -5, RedStars: 2 },
             "Local events, follow state, signed points and stars survive an app restart.");
 
+        // The same public name in lower case and decomposed Unicode still denotes the same source.
+        restarted.SaveCommunityProfile(member.Id, "e\u0301claireur");
+        restarted.Initialize();
+        var sameSource = restarted.GetReputation(member.Id);
+        Expect(sameSource.Forum is { QualityPoints: -5, RedStars: 2 } &&
+            sameSource.Forum.CapturedAt == retained.Forum!.CapturedAt &&
+            sameSource.Stars == retained.Stars && sameSource.NextRefreshAt == retained.NextRefreshAt &&
+            restarted.TryBeginReputationRefresh(member.Id) is null,
+            "Saving the same forum name with different casing or Unicode composition retains its stars, timestamp and cooldown.");
+
         restarted.SaveCommunityProfile(member.Id, "Replacement Scout");
-        Expect(restarted.GetReputation(member.Id) is { FollowedHandle: null, Forum: null, TotalPoints: -2 },
-            "Replacing the followed private shortcut withdraws the old source and its snapshot.");
-        Expect(restarted.SetReputationFollow(member.Id, "Replacement Scout") &&
-            restarted.GetReputation(member.Id).TotalPoints is null,
-            "Explicitly following a replacement begins without a snapshot.");
+        Expect(restarted.GetReputation(member.Id) is { FollowedHandle: "Replacement Scout", Forum: null, TotalPoints: null, Stars: 0 },
+            "Replacing the selected shortcut starts the new source without borrowing its predecessor's snapshot.");
         Expect(restarted.TryBeginReputationRefresh(member.Id) is null,
             "Switching profile does not evade the existing account refresh cooldown.");
         Expect(restarted.SetReputationFollow(member.Id, null) && restarted.SetReputationFollow(member.Id, null),
             "Withdrawal is safe to repeat.");
+    }
+
+    private static void CheckStarProgression()
+    {
+        (int? ForumStars, long LocalPoints, int ExpectedStars)[] cases =
+        [
+            (null, -1, 1), (null, 0, 2), (null, 1, 3), (null, 3, 5),
+            (null, long.MaxValue, 5), (null, long.MinValue, 0),
+            (0, 0, 0), (0, 1, 1), (1, 0, 1), (4, 0, 4), (4, 1, 5),
+            (8, 0, 8), (8, long.MaxValue, 8), (8, -1, 7), (8, long.MinValue, 0),
+            (117, 0, 116), (int.MaxValue, long.MaxValue, 116)
+        ];
+        foreach (var (forumStars, localPoints, expectedStars) in cases)
+        {
+            var reading = forumStars is int count
+                ? new ForumReputationSnapshot(SavedHandle, 12, count, DateTimeOffset.UnixEpoch)
+                : null;
+            var reputation = new MemberReputation(localPoints, reading?.Handle, reading, null, null);
+            Expect(reputation.Stars == expectedStars && reputation.Forum?.RedStars == forumStars,
+                $"With {forumStars?.ToString() ?? "no"} forum stars and {localPoints} local QP, expect {expectedStars} stars.");
+        }
     }
 
     private static void CheckAwards(AccountStore store, string memberId)
@@ -68,8 +97,8 @@ internal static class StoreChecks
         Expect(store.AwardReputation([grant, grant, penalty]) == 2,
             "Identical duplicate events within the same batch count once.");
         Expect(store.AwardReputation([grant, penalty]) == 0 &&
-            store.GetReputation(memberId) is { LocalPoints: -2, TotalPoints: null },
-            "Replaying the award batch does not add points and penalties remain signed.");
+            store.GetReputation(memberId) is { LocalPoints: -2, TotalPoints: null, Stars: 0 },
+            "Replaying the award batch preserves signed local reputation while the forum reading is pending.");
 
         ExpectRejected(() => store.AwardReputation([
             new("fixture.partial", MemberEmail, 9, "First valid row"),
@@ -84,10 +113,12 @@ internal static class StoreChecks
     private static async Task CheckRefreshesAsync(AccountStore store, string memberId, FixtureClock clock)
     {
         var first = RequireLease(store, memberId);
+        store.SaveCommunityProfile(memberId, "e\u0301claireur");
         store.FinishReputationRefresh(first, new(SavedHandle, 0, 0));
         var zero = store.GetReputation(memberId);
-        Expect(zero is { TotalPoints: -2, Forum: { QualityPoints: 0, RedStars: 0 } },
-            "An observed zero is a legitimate snapshot and combines with local points.");
+        Expect(store.GetSavedCommunityProfile(memberId) == SavedHandle &&
+            zero is { TotalPoints: -2, Forum: { QualityPoints: 0, RedStars: 0 } },
+            "A spelling-only save preserves the in-flight read; a genuine zero combines with local points.");
 
         clock.Advance(TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1));
         Expect(store.TryBeginReputationRefresh(memberId) is null, "A successful refresh waits one day.");
@@ -98,7 +129,7 @@ internal static class StoreChecks
         Expect(active.Length == 1, "Only one request may refresh the same member concurrently.");
         store.FinishReputationRefresh(active[0], null);
         var failed = store.GetReputation(memberId);
-        Expect(failed.LastFailureAt is not null && failed.Forum == zero.Forum && failed.TotalPoints == -2,
+        Expect(failed.LastFailureAt is not null && failed.Forum == zero.Forum && failed.TotalPoints == -2 && failed.Stars == 0,
             "A lost public response keeps the complete last good snapshot and combined total.");
         var retry = failed.NextRefreshAt ??
             throw new InvalidOperationException("A failed refresh should expose a retry time.");
