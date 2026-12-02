@@ -14,8 +14,8 @@ namespace HeroesWatch.Web.Pages;
 public sealed class AccountModel(AccountStore store, ExternalSignIn external, MemberSession session,
     CommunityReputationRefreshQueue reputationRefresh) : PageModel
 {
-    public string Email { get; private set; } = "";
     public string? CurrentNickname { get; private set; }
+    public string? DisplayNickname => LocalNickname.FromForumHandle(CurrentNickname)?.Display;
     public string? PublicHandle { get; private set; }
     public string? SuggestedNickname { get; private set; }
     public string? NicknameError { get; private set; }
@@ -52,8 +52,8 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
 
         reputationRefresh.QueueIfDue(member.Id, Reputation);
         FollowNicknameReputation = ShowNicknameFollow;
-        CommunityProfile = SavedCommunityHandle;
-        Nickname = CurrentNickname ?? SuggestedNickname;
+        CommunityProfile = AccountStore.CanImportForumReputation(SavedCommunityHandle) ? SavedCommunityHandle : null;
+        Nickname = DisplayNickname ?? SuggestedNickname;
         var notice = TempData[MemberSession.NoticeKey] as string;
         Message = notice switch
         {
@@ -110,11 +110,16 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         }
 
         LoadAccount(member);
-        CommunityProfile = SavedCommunityHandle;
+        CommunityProfile = AccountStore.CanImportForumReputation(SavedCommunityHandle) ? SavedCommunityHandle : null;
         if (result == NicknameResult.InvalidCommunityHandle)
         {
             ModelState.Remove(nameof(FollowNicknameReputation));
             FollowNicknameReputation = false;
+        }
+        if (Nickname is not null && LocalNickname.FromForumHandle(Nickname) is null)
+        {
+            ModelState.Remove(nameof(Nickname));
+            Nickname = null;
         }
         NicknameError = result switch
         {
@@ -175,9 +180,11 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         }
         if (!TryReadCommunityHandle(CommunityProfile, out var handle))
         {
+            ModelState.Remove(nameof(CommunityProfile));
+            CommunityProfile = null;
             LoadAccount(member);
             FollowNicknameReputation = ShowNicknameFollow;
-            Nickname = CurrentNickname ?? SuggestedNickname;
+            Nickname = DisplayNickname ?? SuggestedNickname;
             Message = "Enter a forum username of up to 64 characters or its Heroes Community profile link.";
             return Page();
         }
@@ -191,7 +198,6 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
 
     private void LoadAccount(Member member)
     {
-        Email = member.Email;
         CurrentNickname = member.Nickname;
         PublicHandle = member.PublicHandle;
         CommunityHandle = member.CommunityHandle;

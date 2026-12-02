@@ -14,7 +14,7 @@ public static class Program
 
         builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
         var dataDirectory = AccountPaths.DataDirectory(builder.Configuration, builder.Environment);
-        var store = new AccountStore(dataDirectory, founderMemberId: builder.Configuration["Reputation:FounderMemberId"]);
+        var store = AccountStore.FromConfiguration(dataDirectory, builder.Configuration, builder.Environment, accountCommand);
         store.Initialize();
         if (accountCommand)
         {
@@ -69,6 +69,7 @@ public static class Program
                         await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
                         return;
                     }
+                    MemberSession.MinimizeSessionClaims(context);
                     context.Properties.IssuedUtc = now;
                     context.Properties.ExpiresUtc = now + idleWindow;
                     context.Properties.IsPersistent = true;

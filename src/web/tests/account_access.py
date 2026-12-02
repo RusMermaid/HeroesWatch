@@ -16,7 +16,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from unicodedata import normalize
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 
 from game_navigation import NavigationPage, expect, site_url
@@ -88,6 +88,13 @@ def redirects_to(response, path, description):
 
 def main_page_text(response):
     return next(element.text for element in response.page.select("#main-content"))
+
+
+def expect_private_address_absent(response, address):
+    for element in response.page.elements:
+        fields = [element.text, *(unquote(value) for value in element.attrs.values() if value)]
+        if any(address.casefold() in value.casefold() for value in fields):
+            raise AssertionError("A private fixture address appeared in the rendered page.")
 
 
 def expect_cookie_lifetime(response, matches_name, seconds, description):
@@ -298,14 +305,21 @@ def check_email_and_roster(base, mail, published, work, data):
     issued = reader.submit("/login", "SendCode", {"Email": "reader@EXAMPLE.TEST"})
     redirects_to(issued, "/login", "email code request")
     expect_cookie_lifetime(issued, lambda name: name == "HeroesWatch.Dev.Flow", 300, "email proof cookie")
+    expect_private_address_absent(reader.request("/login"), EMAIL)
     code = mail.read_code(EMAIL)
     wrong_code = "00000000" if code != "00000000" else "00000001"
     wrong = reader.submit("/login", "Verify", {"Code": wrong_code})
     expect(wrong.status, 200, "wrong code returns to the same form")
+    expect_private_address_absent(wrong, EMAIL)
+
     expect(any(header.startswith("HeroesWatch.Dev.Flow=") for header in wrong.set_cookies),
            False, "wrong code does not extend the proof cookie")
     redirects_to(reader.request("/account"), "/login", "wrong code never authenticates")
     stale_browser = BrowserSession(base, reader.cookies)
+    pending_page = stale_browser.request("/login")
+    stale_token = next(field.attrs["value"] for field in pending_page.page.select("input", inside="form")
+                       if field.attrs.get("name") == "__RequestVerificationToken")
+
 
     other = BrowserSession(base)
     redirects_to(other.submit("/login", "SendCode", {"Email": OTHER_EMAIL}), "/login",
@@ -346,10 +360,17 @@ def check_email_and_roster(base, mail, published, work, data):
                  "third member's email code request")
     third_code = mail.read_code(THIRD_EMAIL)
     redirects_to(third.submit("/login", "Verify", {"Code": third_code}), "/account", "third member signs in")
-    expect(forum_profiles(third.request("/account")), [EMAIL_SHAPED_HANDLE],
-           "email-shaped forum handle verifies normally")
+    third_account = third.request("/account")
+    expect(forum_profiles(third_account), [], "an email-shaped private forum handle is not a browser link")
+    expect("Verified forum profile linked." in main_page_text(third_account), True,
+           "the member keeps the approved link without exposing its address")
+    expect_private_address_absent(third_account, EMAIL_SHAPED_HANDLE)
     expect_nickname_in_navigation(third, "Choose nickname")
     other_name = choose_distinct_nicknames(other, third)
+    redirects_to(third.submit("/account", "SaveNickname", {"Nickname": THIRD_EMAIL}),
+                 "/account", "a private email-shaped nickname can still be saved")
+    expect_nickname_in_navigation(third, "My profile")
+    expect_private_address_absent(third.request("/account"), THIRD_EMAIL)
 
     profile = f"https://heroescommunity.com/member.php3?action=viewprofile&UserName={COMMUNITY_HANDLE}"
     redirects_to(other.submit("/account", "SaveCommunityProfile", {"CommunityProfile": profile}),
@@ -361,7 +382,7 @@ def check_email_and_roster(base, mail, published, work, data):
     signed_in = reader.submit("/login", "Verify", {"Code": code})
     redirects_to(signed_in, "/account", "sign in with verified email")
     expect_member_cookie(signed_in)
-    reuse = stale_browser.submit("/login", "Verify", {"Code": code})
+    reuse = stale_browser.request("/login?handler=Verify", {"Code": code, "__RequestVerificationToken": stale_token})
     redirects_to(stale_browser.request("/account"), "/login", "used code never authenticates again")
     assert reuse.status in (200, 302), "Consumed code must be handled in the sign-in flow"
 
@@ -373,7 +394,7 @@ def check_email_and_roster(base, mail, published, work, data):
            [COMMUNITY_HANDLE], "approved forum profile is selected on that first visit")
     expect_member_cookie(account)
     expect("no-store" in account.cache_control, True, "private account contents are not cacheable")
-    expect(EMAIL in main_page_text(account).casefold(), True, "account displays own email")
+    expect_private_address_absent(account, EMAIL)
     expect(forum_profiles(account), [COMMUNITY_HANDLE], "approved forum profile links on first verified sign-in")
     expect(not any("handler=ClaimCommunity" in form.attrs.get("action", "") for form in
                    account.page.select("form", inside="#main-content")), True,
@@ -451,7 +472,8 @@ def run(published):
             retained = BrowserSession(base, other_session).request("/account")
             expect(retained.status, 200, "member session survives a process restart")
             expect_member_cookie(retained)
-            expect(OTHER_EMAIL in main_page_text(retained), True, "member persists across processes")
+            expect_private_address_absent(retained, OTHER_EMAIL)
+            expect(other_name in main_page_text(retained), True, "the same member persists across processes")
             expect(forum_profiles(retained, private_shortcut=True), [COMMUNITY_HANDLE], "bookmark survives restart")
             expect(forum_profiles(retained), [LATE_COMMUNITY_HANDLE], "verified forum link survives restart")
             expect([el.text for el in retained.page.select(".news-reputation-value", inside="#news-reputation")],

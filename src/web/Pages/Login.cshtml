@@ -24,14 +24,7 @@
     {
         <section class="account-panel account-panel--single" aria-labelledby="email-code-heading">
             <h2 id="email-code-heading">Check your email</h2>
-            @if (Model.PendingEmail is { Length: > 0 } pendingEmail)
-            {
-                <p>Enter the eight-digit code sent to <strong class="account-address">@pendingEmail</strong>.</p>
-            }
-            else
-            {
-                <p>Enter the eight-digit code from your sign-in email.</p>
-            }
+            <p>Enter the eight-digit code from your sign-in email.</p>
             <form method="post" asp-page-handler="Verify" class="account-form">
                 <label asp-for="Code">Sign-in code</label>
                 <input asp-for="Code" class="account-code" type="text" inputmode="numeric"
@@ -56,9 +49,9 @@
                     {
                         <p>We’ll email you a one-time sign-in code.</p>
                         <form method="post" asp-page-handler="SendCode" class="account-form">
-                            @if (pendingProvider is not null && Model.PendingEmail is { Length: > 0 } pendingAddress)
+                            @if (pendingProvider is not null && Model.HasProviderEmail)
                             {
-                                <p class="account-address"><strong>@pendingAddress</strong></p>
+                                <p>The code will go to the email address on your @pendingName account.</p>
                             }
                             else
                             {

@@ -1,6 +1,6 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Text;
-using Microsoft.Data.Sqlite;
 
 namespace HeroesWatch.Web.Accounts;
 
@@ -30,15 +30,7 @@ public sealed partial class AccountStore
     private const string ClearForumSnapshot = """
         quality_points = NULL, red_stars = NULL, captured_at = NULL, failed_at = NULL, lease_token = NULL
         """;
-    private const string ClearForumData = "followed_handle = NULL, " + ClearForumSnapshot;
-    private const string SelectedForumHandle = """
-        COALESCE(
-            (SELECT handle FROM saved_community_profiles WHERE member_id = $id AND handle = $handle COLLATE hw_forum_handle),
-            (SELECT handle FROM community_roster WHERE claimed_member_id = $id AND handle = $handle COLLATE hw_forum_handle)
-        )
-        """;
-
-    private static void InitializeReputation(SqliteConnection connection, SqliteTransaction transaction)
+    private static void InitializeReputation(DbConnection connection, DbTransaction transaction)
     {
         using var schema = Command(connection, transaction, """
             CREATE TABLE IF NOT EXISTS member_forum_reputation (
@@ -62,7 +54,15 @@ public sealed partial class AccountStore
             """);
         schema.ExecuteNonQuery();
         // A previous application version may have edited a bookmark during a rollback.
-        WithdrawIneligibleFollows(connection, transaction, null);
+        using var clear = Command(connection, transaction, $"""
+            UPDATE member_forum_reputation AS f SET followed_handle = NULL, {ClearForumSnapshot}
+            WHERE f.followed_handle IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM community_roster WHERE claimed_member_id = f.member_id
+                            AND handle = f.followed_handle COLLATE hw_forum_handle)
+            AND NOT EXISTS (SELECT 1 FROM saved_community_profiles WHERE member_id = f.member_id
+                            AND handle = f.followed_handle COLLATE hw_forum_handle);
+            """);
+        clear.ExecuteNonQuery();
     }
 
     public MemberReputation GetReputation(string memberId)
@@ -75,8 +75,8 @@ public sealed partial class AccountStore
             FROM members AS m
             LEFT JOIN member_forum_reputation AS f ON f.member_id = m.id
             LEFT JOIN member_statuses AS s ON s.member_id = m.id
-            WHERE m.id = $id;
-            """, ("$id", memberId));
+            WHERE m.id = @id;
+            """, ("@id", memberId));
         using var reader = query.ExecuteReader();
         if (!reader.Read())
             throw new InvalidOperationException("The member account could not be found.");
@@ -95,7 +95,7 @@ public sealed partial class AccountStore
             Status: status);
     }
 
-    private static ForumReputationSnapshot? ReadForumSnapshot(SqliteDataReader reader, int firstColumn, string handle)
+    private static ForumReputationSnapshot? ReadForumSnapshot(DbDataReader reader, int firstColumn, string handle)
     {
         if (reader.IsDBNull(firstColumn) || reader.IsDBNull(firstColumn + 1) || reader.IsDBNull(firstColumn + 2))
             return null;
@@ -107,12 +107,29 @@ public sealed partial class AccountStore
     internal static int CompareForumHandles(string? first, string? second) =>
         string.Compare(first?.Normalize(), second?.Normalize(), StringComparison.OrdinalIgnoreCase);
 
-    private static string? FindForumHandleSpelling(SqliteConnection connection, SqliteTransaction transaction,
-        string memberId, string handle)
+    private sealed record ForumSources(string? Saved, string? Verified, string? Followed, bool HasDecision)
     {
-        using var query = Command(connection, transaction, $"SELECT {SelectedForumHandle};",
-            ("$id", memberId), ("$handle", handle));
-        return query.ExecuteScalar() as string;
+        public string? Match(string handle)
+        {
+            if (CompareForumHandles(handle, Saved) == 0)
+                return Saved;
+            return CompareForumHandles(handle, Verified) == 0 ? Verified : null;
+        }
+    }
+
+    private static ForumSources? ReadForumSources(DbConnection connection, DbTransaction transaction, string memberId)
+    {
+        using var query = Command(connection, transaction, """
+            SELECT s.handle, r.handle, f.followed_handle, f.member_id IS NOT NULL FROM members m
+            LEFT JOIN saved_community_profiles s ON s.member_id = m.id
+            LEFT JOIN community_roster r ON r.claimed_member_id = m.id
+            LEFT JOIN member_forum_reputation f ON f.member_id = m.id
+            WHERE m.id = @id;
+            """, ("@id", memberId));
+        using var row = query.ExecuteReader();
+        return row.Read() ? new ForumSources(row.IsDBNull(0) ? null : row.GetString(0),
+            row.IsDBNull(1) ? null : row.GetString(1), row.IsDBNull(2) ? null : row.GetString(2),
+            row.GetBoolean(3)) : null;
     }
 
     internal static bool CanImportForumReputation(string? handle) =>
@@ -123,20 +140,13 @@ public sealed partial class AccountStore
         if (!CanImportForumReputation(handle))
             return false;
         using var connection = Open();
-        return RecordInitialFollow(connection, null, memberId, handle);
-    }
-
-    // Once any choice exists, including a pause, only an explicit follow can replace it.
-    private static bool RecordInitialFollow(SqliteConnection connection, SqliteTransaction? transaction,
-        string memberId, string handle)
-    {
-        using var start = Command(connection, transaction, $"""
-            INSERT INTO member_forum_reputation (member_id, followed_handle)
-            SELECT $id, selected.handle FROM (SELECT {SelectedForumHandle} AS handle) AS selected
-            WHERE selected.handle IS NOT NULL
-            ON CONFLICT(member_id) DO NOTHING;
-            """, ("$id", memberId), ("$handle", handle));
-        return start.ExecuteNonQuery() != 0;
+        using var transaction = BeginWrite(connection);
+        var sources = ReadForumSources(connection, transaction, memberId);
+        if (sources is not { HasDecision: false } || sources.Match(handle) is not { } selected)
+            return false;
+        SetFollow(connection, transaction, memberId, selected, sources);
+        transaction.Commit();
+        return true;
     }
 
     public bool SetReputationFollow(string memberId, string? handle)
@@ -144,42 +154,25 @@ public sealed partial class AccountStore
         if (handle is not null && !CanImportForumReputation(handle))
             return false;
         using var connection = Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
-        using var eligible = Command(connection, transaction, $"""
-            SELECT {SelectedForumHandle} FROM members WHERE id = $id;
-            """, ("$id", memberId), ("$handle", handle));
-        string? selected;
-        using (var reader = eligible.ExecuteReader())
-        {
-            if (!reader.Read())
-                return false;
-            selected = reader.IsDBNull(0) ? null : reader.GetString(0);
-        }
+        using var transaction = BeginWrite(connection);
+        var sources = ReadForumSources(connection, transaction, memberId);
+        if (sources is null)
+            return false;
+        var selected = handle is null ? null : sources.Match(handle);
         if (handle is not null && selected is null)
             return false;
-        SetFollow(connection, transaction, memberId, selected);
+        SetFollow(connection, transaction, memberId, selected, sources);
         transaction.Commit();
         return true;
     }
 
-    private static bool FollowFromOnboarding(SqliteConnection connection, SqliteTransaction transaction,
+    private static bool FollowFromOnboarding(DbConnection connection, DbTransaction transaction,
         string memberId, string nickname, string? expectedHandle)
     {
-        using var source = Command(connection, transaction, """
-            SELECT r.handle, s.handle FROM members AS m
-            LEFT JOIN community_roster AS r ON r.claimed_member_id = m.id
-            LEFT JOIN saved_community_profiles AS s ON s.member_id = m.id
-            WHERE m.id = $id AND NOT EXISTS (
-                SELECT 1 FROM member_forum_reputation WHERE member_id = m.id
-            );
-            """, ("$id", memberId));
-        string? bookmark;
-        using (var reader = source.ExecuteReader())
-        {
-            if (!reader.Read() || !reader.IsDBNull(0))
-                return true;
-            bookmark = reader.IsDBNull(1) ? null : reader.GetString(1);
-        }
+        var sources = ReadForumSources(connection, transaction, memberId);
+        if (sources is not { Verified: null, HasDecision: false })
+            return true;
+        var bookmark = sources.Saved;
         var handle = bookmark ?? nickname;
         if (!CanImportForumReputation(handle))
             return true;
@@ -188,48 +181,23 @@ public sealed partial class AccountStore
 
         if (bookmark is null)
             WriteSavedProfile(connection, transaction, memberId, handle);
-        RecordInitialFollow(connection, transaction, memberId, handle);
+        SetFollow(connection, transaction, memberId, handle, sources);
         return true;
     }
 
-    private static void SetFollow(SqliteConnection connection, SqliteTransaction transaction, string id, string? handle)
+    private static void SetFollow(DbConnection connection, DbTransaction transaction, string id, string? handle,
+        ForumSources? sources = null)
     {
+        sources ??= ReadForumSources(connection, transaction, id);
+        if (sources is { HasDecision: true } && CompareForumHandles(sources.Followed, handle) == 0)
+            return;
+
         // Keep the per-member retry deadline through switches and withdrawal. Old leases and snapshots are discarded.
         using var follow = Command(connection, transaction, $"""
-            INSERT INTO member_forum_reputation (member_id, followed_handle) VALUES ($id, $handle)
-            ON CONFLICT(member_id) DO UPDATE SET followed_handle = excluded.followed_handle, {ClearForumSnapshot}
-            WHERE member_forum_reputation.followed_handle IS NOT excluded.followed_handle COLLATE hw_forum_handle;
-            """, ("$id", id), ("$handle", handle));
+            INSERT INTO member_forum_reputation (member_id, followed_handle) VALUES (@id, @handle)
+            ON CONFLICT(member_id) DO UPDATE SET followed_handle = excluded.followed_handle, {ClearForumSnapshot};
+            """, ("@id", id), ("@handle", handle));
         follow.ExecuteNonQuery();
-    }
-
-    private static void ReplaceFollowedShortcut(SqliteConnection connection, SqliteTransaction transaction,
-        string memberId, string replacement)
-    {
-        using var replace = Command(connection, transaction, $"""
-            UPDATE member_forum_reputation AS f SET followed_handle = $handle, {ClearForumSnapshot}
-            WHERE f.member_id = $id AND f.followed_handle IS NOT NULL AND f.followed_handle <> $handle COLLATE hw_forum_handle
-            AND EXISTS (SELECT 1 FROM saved_community_profiles
-                WHERE member_id = f.member_id AND handle = f.followed_handle COLLATE hw_forum_handle)
-            AND NOT EXISTS (SELECT 1 FROM community_roster
-                WHERE claimed_member_id = f.member_id AND handle = f.followed_handle COLLATE hw_forum_handle);
-            """, ("$id", memberId), ("$handle", replacement));
-        replace.ExecuteNonQuery();
-    }
-
-    private static void WithdrawIneligibleFollows(SqliteConnection connection, SqliteTransaction transaction, string? id)
-    {
-        var scope = id is null ? "" : " AND f.member_id = $id";
-        using var clear = Command(connection, transaction, $"""
-            UPDATE member_forum_reputation AS f SET {ClearForumData} WHERE f.followed_handle IS NOT NULL{scope}
-            AND NOT EXISTS (SELECT 1 FROM community_roster
-                WHERE claimed_member_id = f.member_id AND handle = f.followed_handle COLLATE hw_forum_handle)
-            AND NOT EXISTS (SELECT 1 FROM saved_community_profiles
-                WHERE member_id = f.member_id AND handle = f.followed_handle COLLATE hw_forum_handle);
-            """);
-        if (id is not null)
-            clear.Parameters.AddWithValue("$id", id);
-        clear.ExecuteNonQuery();
     }
 
     public ReputationRefreshLease? TryBeginReputationRefresh(string memberId)
@@ -239,18 +207,21 @@ public sealed partial class AccountStore
         using var connection = Open();
         // Account views during the cooldown need only an indexed read.
         using var due = Command(connection, null, """
-            SELECT 1 FROM member_forum_reputation WHERE member_id = $id AND followed_handle IS NOT NULL AND next_attempt_at <= $now;
-            """, ("$id", memberId), ("$now", now));
+            SELECT 1 FROM member_forum_reputation WHERE member_id = @id AND followed_handle IS NOT NULL AND next_attempt_at <= @now;
+            """, ("@id", memberId), ("@now", now));
         if (due.ExecuteScalar() is null)
             return null;
 
         var token = Guid.NewGuid().ToString("N");
-        using var acquire = Command(connection, null, """
-            UPDATE member_forum_reputation SET lease_token = $token, next_attempt_at = $next
-            WHERE member_id = $id AND followed_handle IS NOT NULL AND next_attempt_at <= $now
+        using var transaction = BeginWrite(connection);
+        using var acquire = Command(connection, transaction, """
+            UPDATE member_forum_reputation SET lease_token = @token, next_attempt_at = @next
+            WHERE member_id = @id AND followed_handle IS NOT NULL AND next_attempt_at <= @now
             RETURNING followed_handle;
-            """, ("$id", memberId), ("$token", token), ("$now", now), ("$next", RetryAt(started, RefreshAfterFailure)));
-        return acquire.ExecuteScalar() is string handle ? new(memberId, handle, token) : null;
+            """, ("@id", memberId), ("@token", token), ("@now", now), ("@next", RetryAt(started, RefreshAfterFailure)));
+        var selected = acquire.ExecuteScalar() as string;
+        transaction.Commit();
+        return selected is null ? null : new(memberId, selected, token);
     }
 
     public void FinishReputationRefresh(ReputationRefreshLease lease, PublicForumReputation? observed)
@@ -258,27 +229,30 @@ public sealed partial class AccountStore
         var completed = clock.GetUtcNow();
         var now = completed.ToUnixTimeSeconds();
         using var connection = Open();
+        using var transaction = BeginWrite(connection);
         const string guard = """
-             WHERE member_id = $id AND followed_handle = $handle AND lease_token = $token AND next_attempt_at > $now;
+             WHERE member_id = @id AND followed_handle = @handle AND lease_token = @token AND next_attempt_at > @now;
             """;
         if (observed is null || observed.RedStars < 0 || !CommunityReputationReader.CanReadHandle(observed.Handle) ||
             CompareForumHandles(observed.Handle, lease.Handle) != 0)
         {
-            using var failed = Command(connection, null,
-                "UPDATE member_forum_reputation SET failed_at = $now, next_attempt_at = $next, lease_token = NULL" + guard,
-                ("$id", lease.MemberId), ("$handle", lease.Handle), ("$token", lease.Token),
-                ("$now", now), ("$next", RetryAt(completed, RefreshAfterFailure)));
+            using var failed = Command(connection, transaction,
+                "UPDATE member_forum_reputation SET failed_at = @now, next_attempt_at = @next, lease_token = NULL" + guard,
+                ("@id", lease.MemberId), ("@handle", lease.Handle), ("@token", lease.Token),
+                ("@now", now), ("@next", RetryAt(completed, RefreshAfterFailure)));
             failed.ExecuteNonQuery();
+            transaction.Commit();
             return;
         }
 
-        using var success = Command(connection, null, """
-            UPDATE member_forum_reputation SET quality_points = $points, red_stars = $stars, captured_at = $now,
-                failed_at = NULL, next_attempt_at = $next, lease_token = NULL
-            """ + guard, ("$id", lease.MemberId), ("$handle", lease.Handle), ("$token", lease.Token),
-            ("$points", observed.QualityPoints), ("$stars", observed.RedStars),
-            ("$now", now), ("$next", RetryAt(completed, RefreshAfterSuccess)));
+        using var success = Command(connection, transaction, """
+            UPDATE member_forum_reputation SET quality_points = @points, red_stars = @stars, captured_at = @now,
+                failed_at = NULL, next_attempt_at = @next, lease_token = NULL
+            """ + guard, ("@id", lease.MemberId), ("@handle", lease.Handle), ("@token", lease.Token),
+            ("@points", observed.QualityPoints), ("@stars", observed.RedStars),
+            ("@now", now), ("@next", RetryAt(completed, RefreshAfterSuccess)));
         success.ExecuteNonQuery();
+        transaction.Commit();
     }
 
     private static long RetryAt(DateTimeOffset time, int seconds)
@@ -294,7 +268,7 @@ public sealed partial class AccountStore
         if (awards.Count > 20_000)
             throw new ArgumentException("The award batch exceeds 20,000 entries.", nameof(awards));
         using var connection = Open();
-        using var transaction = connection.BeginTransaction(deferred: false);
+        using var transaction = BeginWrite(connection);
         var now = clock.GetUtcNow().ToUnixTimeSeconds();
         var added = 0;
         for (var i = 0; i < awards.Count; i++)
@@ -310,11 +284,11 @@ public sealed partial class AccountStore
             if (reason.Length > 240)
                 throw new ArgumentException($"Invalid reputation award at entry {i + 1}.");
 
-            using var target = Command(connection, transaction, "SELECT id FROM members WHERE email = $email;", ("$email", email));
+            using var target = Command(connection, transaction, "SELECT id FROM members WHERE email = @email;", ("@email", email));
             if (target.ExecuteScalar() is not string id)
                 throw new InvalidOperationException($"Reputation entry {i + 1} does not name a verified member.");
             using var previous = Command(connection, transaction,
-                "SELECT member_id, points, reason FROM reputation_awards WHERE event_id = $event;", ("$event", award.EventId));
+                "SELECT member_id, points, reason FROM reputation_awards WHERE event_id = @event;", ("@event", award.EventId));
             using (var reader = previous.ExecuteReader())
             {
                 if (reader.Read())
@@ -326,8 +300,8 @@ public sealed partial class AccountStore
             }
 
             using var insert = Command(connection, transaction, """
-                INSERT INTO reputation_awards (event_id, member_id, points, reason, awarded_at) VALUES ($event, $id, $points, $reason, $now);
-                """, ("$event", award.EventId), ("$id", id), ("$points", award.Points), ("$reason", reason), ("$now", now));
+                INSERT INTO reputation_awards (event_id, member_id, points, reason, awarded_at) VALUES (@event, @id, @points, @reason, @now);
+                """, ("@event", award.EventId), ("@id", id), ("@points", award.Points), ("@reason", reason), ("@now", now));
             added += insert.ExecuteNonQuery();
         }
         transaction.Commit();

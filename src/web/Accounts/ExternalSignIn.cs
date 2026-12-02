@@ -11,7 +11,10 @@ namespace HeroesWatch.Web.Accounts;
 
 public sealed record ExternalProvider(string Scheme, string DisplayName, string CallbackPath);
 
-public sealed record ExternalIdentity(string Provider, string Subject, string? Email, bool EmailIsAuthoritative);
+public sealed record ExternalIdentity(string Provider, string Subject, string? Email, bool EmailIsAuthoritative)
+{
+    public override string ToString() => nameof(ExternalIdentity);
+}
 
 public sealed class ExternalSignIn(IConfiguration configuration)
 {
@@ -19,6 +22,7 @@ public sealed class ExternalSignIn(IConfiguration configuration)
 
     private const string ProviderClaim = "heroeswatch:external-provider";
     private const string AuthoritativeEmailClaim = "heroeswatch:authoritative-email";
+    internal const string HandoffClaim = "heroeswatch:external-handoff";
 
     internal static IReadOnlyList<ExternalProvider> SupportedProviders { get; } =
         [new("Google", "Google", "/signin-google"), new("Yandex", "Yandex", "/signin-yandex")];
@@ -30,14 +34,20 @@ public sealed class ExternalSignIn(IConfiguration configuration)
     public ExternalProvider? Find(string? scheme) => Providers
         .FirstOrDefault(provider => string.Equals(provider.Scheme, scheme, StringComparison.OrdinalIgnoreCase));
 
-    public static ExternalIdentity? ReadIdentity(AuthenticateResult result)
+    internal static ExternalIdentity? ConsumeIdentity(AuthenticateResult result, MemberSession session)
     {
         if (result.Ticket?.AuthenticationScheme != CookieScheme || result.Principal?.Identity?.IsAuthenticated != true)
         {
             return null;
         }
 
-        var principal = result.Principal;
+        return session.ConsumeExternal(result.Principal.FindFirstValue(HandoffClaim));
+    }
+
+    internal static ExternalIdentity? ReadProviderIdentity(ClaimsPrincipal? principal)
+    {
+        if (principal?.Identity?.IsAuthenticated != true)
+            return null;
         var provider = principal.FindFirst(ProviderClaim)?.Value;
         var subject = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         if (provider is null || string.IsNullOrWhiteSpace(subject) ||
@@ -164,14 +174,21 @@ public static class ExternalAuthenticationExtensions
         options.Events.OnTicketReceived = context =>
         {
             SetPrivateResponseHeaders(context.Response);
+            var session = context.HttpContext.RequestServices.GetRequiredService<MemberSession>();
+            var identity = ExternalSignIn.ReadProviderIdentity(context.Principal);
             if (!RedirectHttpResult.IsLocalUrl(context.ReturnUri) ||
-                !SignInLifetime.IsCurrent(context.Properties, context.Options.TimeProvider!.GetUtcNow()))
+                !SignInLifetime.IsCurrent(context.Properties, context.Options.TimeProvider!.GetUtcNow()) ||
+                identity is null || !MemberSession.MatchesChallenge(session.ReadFlow(context.HttpContext), identity, context.Properties!) ||
+                session.StoreExternal(identity, context.Properties!.ExpiresUtc!.Value) is not { } reference)
             {
                 context.HandleResponse();
                 context.Response.Redirect("/login?error=external");
                 return Task.CompletedTask;
             }
 
+            // The temporary authentication ticket carries a one-use reference to the server-side identity.
+            context.Principal = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ExternalSignIn.HandoffClaim, reference)], ExternalSignIn.CookieScheme));
             context.Properties!.IsPersistent = false;
             context.Properties.AllowRefresh = false;
             return Task.CompletedTask;

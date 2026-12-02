@@ -1,0 +1,43 @@
+name: Member database rehearsal
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/web/**"
+      - ".github/workflows/member-database.yml"
+  pull_request:
+    paths:
+      - "src/web/**"
+      - ".github/workflows/member-database.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: "10.0.x"
+      - name: Check for PostgreSQL 16 tools
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/initdb ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+      - name: Build website and rehearsal programs
+        run: |
+          dotnet publish src/web/HeroesWatch.Web.csproj -c Release -o "$RUNNER_TEMP/member-web"
+          dotnet build src/web/tools/MemberMigration/MemberMigration.csproj -c Release -o "$RUNNER_TEMP/member-migration"
+          dotnet build src/web/tests/MemberPostgresChecks/MemberPostgresChecks.csproj -c Release -o "$RUNNER_TEMP/member-checks"
+      - name: Rehearse SQLite migration, PostgreSQL sign-in and rollback
+        run: |
+          python3 src/web/tests/member_postgres_migration.py \
+            --published "$RUNNER_TEMP/member-web" \
+            --migration "$RUNNER_TEMP/member-migration/MemberMigration.dll" \
+            --checks "$RUNNER_TEMP/member-checks/HeroesWatch.MemberPostgresChecks.dll" \
+            --postgres-bindir /usr/lib/postgresql/16/bin

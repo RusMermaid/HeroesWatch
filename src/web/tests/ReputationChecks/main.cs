@@ -9,6 +9,8 @@ internal static class Program
         var root = Directory.CreateTempSubdirectory("heroeswatch-reputation-checks-");
         try
         {
+            PrivatePathChecks.Run(Path.Combine(root.FullName, "private-paths"));
+            await AuthPrivacyChecks.RunAsync(Path.Combine(root.FullName, "auth-privacy"));
             await ReaderChecks.RunAsync();
             await StoreChecks.RunAsync(Path.Combine(root.FullName, "store"));
             await AccountChecks.RunAsync(Path.Combine(root.FullName, "account"));

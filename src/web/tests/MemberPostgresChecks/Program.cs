@@ -1,0 +1,226 @@
+using System.Text.Json;
+using HeroesWatch.Web.Accounts;
+using Microsoft.Data.Sqlite;
+using Npgsql;
+
+namespace HeroesWatch.MemberPostgresChecks;
+
+internal static class Program
+{
+    internal const string FirstEmail = "fixture-archivist@example.test";
+    internal const string SecondEmail = "fixture-editor@example.test";
+    internal const string FirstSubject = "synthetic-google-subject-archivist";
+    internal const string SecondSubject = "synthetic-google-subject-editor";
+    internal const string FirstNickname = "PineArchivist";
+    internal const string SecondNickname = "HarbourEditor";
+    internal const string PreviousNickname = "MapArchivist";
+    internal const string FirstForum = "Pine Archivist";
+    internal const string SecondForum = "Harbour Editor & Guide";
+    internal const string PrivateForum = "Private Fixture Lookout";
+    private const string PostCutoverNickname = "NorthernRunner";
+
+    public static async Task Main(string[] args)
+    {
+        if (args.Length == 3 && args[0] == "seed")
+        {
+            Seed(args[1], args[2]);
+            return;
+        }
+
+        if (args.Length is < 3 or > 4)
+            throw new ArgumentException("Expected seed|postgres|rollback, synthetic data directory and fixture state path.");
+        var state = JsonSerializer.Deserialize<FixtureState>(File.ReadAllText(args[2]))
+            ?? throw new InvalidOperationException("Missing synthetic fixture state.");
+        if (args is ["postgres", _, _, var appConnectionFile])
+        {
+            var connectionString = File.ReadAllText(appConnectionFile);
+            VerifyConnectionGuards(args[1], connectionString);
+            var store = AccountStore.ForPostgreSql(args[1], connectionString, founderMemberId: state.FirstId);
+            store.Initialize();
+            VerifyPreserved(store, state);
+            await GoogleSignInChecks.RunAsync(store, args[1], state);
+            await VerifyRuntimeWritesAsync(store, state, args[1], connectionString);
+        }
+        else if (args[0] == "rollback" && args.Length == 3)
+        {
+            var store = new AccountStore(args[1], founderMemberId: state.FirstId);
+            store.Initialize();
+            VerifyPreserved(store, state);
+            Check(store.GetPublicProfileByHandle(PostCutoverNickname)?.Handle == PostCutoverNickname,
+                "A PostgreSQL-only profile survives reverse transfer.");
+            Check(store.GetReputation(state.SecondId).Forum is { QualityPoints: 4, RedStars: 5 },
+                "An updated PostgreSQL forum snapshot survives reverse transfer.");
+            Check(store.ConsumeEmailChallenge(state.PendingToken, state.PendingCode) is null,
+                "An email challenge consumed after cutover stays consumed after rollback.");
+        }
+        else
+        {
+            throw new ArgumentException("Invalid synthetic fixture command.");
+        }
+        Console.WriteLine($"Member account checks completed for {args[0]}.");
+    }
+
+    private static void Seed(string directory, string statePath)
+    {
+        var store = new AccountStore(directory);
+        store.Initialize();
+        store.ImportCommunityRoster([new(FirstEmail, FirstForum), new(SecondEmail, SecondForum),
+            new("future-roster@example.test", "Future Fixture Sage")]);
+        var first = SignIn(store, FirstSubject, FirstEmail);
+        var second = SignIn(store, SecondSubject, SecondEmail);
+        Check(store.SignInExternal("Yandex", FirstSubject, null, emailIsTrusted: false,
+            currentMemberId: second.Id).Status == ExternalLoginStatus.Linked,
+            "Provider names keep otherwise identical synthetic subjects independent.");
+        var firstOriginal = store.GetPublicProfileForMember(first.Id)!.Handle;
+        var secondOriginal = store.GetPublicProfileForMember(second.Id)!.Handle;
+        Check(store.SetNickname(first.Id, PreviousNickname) == NicknameResult.Saved &&
+              store.SetNickname(first.Id, FirstNickname) == NicknameResult.Saved &&
+              store.SetNickname(second.Id, SecondNickname) == NicknameResult.Saved,
+              "Synthetic member aliases are established.");
+        store.SaveCommunityProfile(first.Id, PrivateForum);
+        SetForumReading(store, first.Id, FirstForum, -2, 4);
+        SetForumReading(store, second.Id, SecondForum, 4, 3);
+        store.AwardReputation([new("fixture-award-001", FirstEmail, 50, "Synthetic award"),
+            new("fixture-award-002", SecondEmail, -7, "Synthetic correction")]);
+
+        var retired = SignIn(store, "synthetic-retired-subject", "retired@example.test");
+        var retiredHandle = store.GetPublicProfileForMember(retired.Id)!.Handle;
+        var pending = store.StartEmailChallenge("pending-transfer@example.test")
+            ?? throw new InvalidOperationException("Could not seed a synthetic code.");
+
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(directory, "accounts.sqlite3"),
+            ForeignKeys = true
+        }.ToString());
+        connection.Open();
+        using var seed = connection.CreateCommand();
+        seed.CommandText = """
+            INSERT INTO member_statuses (member_id, status) VALUES ($first, 'Founder'), ($second, 'Founder');
+            DELETE FROM external_logins WHERE member_id = $retired;
+            DELETE FROM members WHERE id = $retired;
+            INSERT INTO email_issuance (email, issued_at)
+                SELECT email, issued_at FROM email_issuance WHERE email = 'pending-transfer@example.test';
+            """;
+        seed.Parameters.AddWithValue("$first", first.Id);
+        seed.Parameters.AddWithValue("$second", second.Id);
+        seed.Parameters.AddWithValue("$retired", retired.Id);
+        seed.ExecuteNonQuery();
+        File.WriteAllText(statePath, JsonSerializer.Serialize(new FixtureState(first.Id, second.Id,
+            firstOriginal, secondOriginal, retiredHandle, pending.Token, pending.Code)));
+    }
+
+    private static void VerifyPreserved(AccountStore store, FixtureState state)
+    {
+        Check(SignIn(store, FirstSubject, "changed-one@example.test").Id == state.FirstId &&
+              SignIn(store, SecondSubject, "changed-two@example.test").Id == state.SecondId,
+              "Google provider and subject preserve both stable member identities across migration.");
+        Check(store.SignInExternal("Yandex", FirstSubject, null, emailIsTrusted: false).Member?.Id == state.SecondId,
+            "Other configured providers retain their independent subject bindings.");
+        Check(store.FindMember(state.FirstId)?.Email == FirstEmail &&
+              store.FindMember(state.SecondId)?.Email == SecondEmail,
+              "Mutable provider email claims do not replace verified mailboxes.");
+        var first = store.GetPublicProfileByHandle(FirstNickname);
+        var second = store.GetPublicProfileByHandle(SecondNickname);
+        Check(first is not null && second is not null &&
+              store.GetPublicProfileByHandle(state.FirstOriginalHandle) == first &&
+              store.GetPublicProfileByHandle(PreviousNickname) == first &&
+              store.GetPublicProfileByHandle(state.SecondOriginalHandle) == second &&
+              store.GetPublicProfileByHandle(state.RetiredHandle) is null,
+              "Canonical addresses, previous vanity aliases, generated aliases and retired aliases survive.");
+        Check(store.GetSavedCommunityProfile(state.FirstId) == PrivateForum &&
+              store.GetReputation(state.FirstId) is { LocalPoints: 50, Forum: { QualityPoints: -2, RedStars: 4 } } &&
+              store.GetReputation(state.SecondId).LocalPoints == -7,
+              "Verified readings, private shortcuts and historic ledger events survive independent of displayed scores.");
+    }
+
+    private static async Task VerifyRuntimeWritesAsync(AccountStore store, FixtureState state, string directory,
+        string connectionString)
+    {
+        Check(store.ConsumeEmailChallenge(state.PendingToken, state.PendingCode) is not null,
+            "An unexpired email code remains usable on the new backend.");
+        const string email = "concurrent-otp-fixture@example.test";
+        var codes = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+            Task.Run(() => store.StartEmailChallenge(email))));
+        var challenge = codes.Single(code => code is not null)!;
+        var winners = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+            Task.Run(() => store.ConsumeEmailChallenge(challenge.Token, challenge.Code))));
+        var created = winners.Single(member => member is not null)!;
+        Check(store.SetNickname(created.Id, PostCutoverNickname) == NicknameResult.Saved,
+            "Exactly one successful OTP consumption creates a profile after cutover.");
+        var peers = await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>
+            Task.Run(() => SignIn(store, "synthetic-concurrent-google-subject", $"google-race-{index}@example.test"))));
+        Check(peers.Select(member => member.Id).Distinct().Count() == 1,
+            "Concurrent first sign-ins bind a provider subject once.");
+        var slugWinners = await Task.WhenAll(
+            Task.Run(() => store.SetNickname(created.Id, "Harbour Night")),
+            Task.Run(() => store.SetNickname(peers[0].Id, "Harbour-Night")));
+        var left = store.GetPublicProfileForMember(created.Id);
+        var right = store.GetPublicProfileForMember(peers[0].Id);
+        Check(slugWinners.All(result => result == NicknameResult.Saved) && left is not null && right is not null &&
+              (left.Handle == "Harbour-Night") != (right.Handle == "Harbour-Night"),
+              "Concurrent colliding public slugs retain exactly one vanity URL.");
+        Check(store.SetNickname(created.Id, PostCutoverNickname) == NicknameResult.Saved,
+            "The new member returns to its previous public alias.");
+
+        var stored = store.GetReputation(state.SecondId);
+        var future = new AdvancedClock(stored.NextRefreshAt!.Value.AddSeconds(1));
+        var advancedStore = AccountStore.ForPostgreSql(directory, connectionString,
+            clock: future, founderMemberId: state.FirstId);
+        var leases = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
+            Task.Run(() => advancedStore.TryBeginReputationRefresh(state.SecondId))));
+        var lease = leases.Single(item => item is not null)!;
+        advancedStore.FinishReputationRefresh(lease, new PublicForumReputation(SecondForum, 4, 5));
+        Check(advancedStore.TryBeginReputationRefresh(state.SecondId) is null &&
+              advancedStore.GetReputation(state.SecondId).Forum is { QualityPoints: 4, RedStars: 5 },
+              "Only one refresh lease wins and rereading the same QP keeps the independent new star count.");
+    }
+
+    internal static Member SignIn(AccountStore store, string subject, string email) =>
+        store.SignInExternal("Google", subject, email, emailIsTrusted: true) is
+            { Status: ExternalLoginStatus.SignedIn, Member: { } member }
+            ? member : throw new InvalidOperationException("Expected a synthetic Google member.");
+
+    private static void VerifyConnectionGuards(string directory, string connectionString)
+    {
+        var wrongDatabase = new NpgsqlConnectionStringBuilder(connectionString) { Database = "postgres" };
+        var wrongRole = new NpgsqlConnectionStringBuilder(connectionString) { Username = "heroeswatch_members_migrator" };
+        var insecureTcp = new NpgsqlConnectionStringBuilder(connectionString) { Host = "127.0.0.1", SslMode = SslMode.Disable };
+        var mixedHosts = new NpgsqlConnectionStringBuilder(connectionString);
+        mixedHosts.Host += ",127.0.0.1";
+        foreach (var invalid in new[] { wrongDatabase, wrongRole, insecureTcp, mixedHosts })
+        {
+            try
+            {
+                AccountStore.ForPostgreSql(directory, invalid.ConnectionString);
+            }
+            catch (InvalidOperationException)
+            {
+                continue;
+            }
+            throw new InvalidOperationException("The PostgreSQL member provider accepted an invalid connection configuration.");
+        }
+    }
+
+    private static void SetForumReading(AccountStore store, string memberId, string handle, int points, int stars)
+    {
+        Check(store.SetReputationFollow(memberId, handle), "Expected an approved synthetic forum source.");
+        var lease = store.TryBeginReputationRefresh(memberId)
+            ?? throw new InvalidOperationException("Expected a synthetic forum refresh lease.");
+        store.FinishReputationRefresh(lease, new PublicForumReputation(handle, points, stars));
+    }
+
+    internal static void Check(bool condition, string description)
+    {
+        if (!condition)
+            throw new InvalidOperationException(description);
+    }
+
+    private sealed class AdvancedClock(DateTimeOffset time) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => time;
+    }
+}
+
+internal sealed record FixtureState(string FirstId, string SecondId, string FirstOriginalHandle, string SecondOriginalHandle,
+    string RetiredHandle, string PendingToken, string PendingCode);
