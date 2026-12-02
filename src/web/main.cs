@@ -29,6 +29,9 @@ public static class Program
         builder.Services.AddHostedService(services => services.GetRequiredService<CommunityReputationRefreshQueue>());
         builder.Services.AddSingleton<MemberSession>();
         builder.Services.AddSingleton<SignInMail>();
+        builder.Services.AddHostedService<MemberSecurityNotificationWorker>();
+        builder.Services.AddSingleton<EmailRequester>();
+        builder.Services.AddHostedService<MemberEmailMaintenance>();
         builder.Services.AddSingleton<ExternalSignIn>();
         builder.Services.AddDataProtection()
             .SetApplicationName("HeroesWatch.Web")
@@ -45,37 +48,7 @@ public static class Program
         // OAuth callbacks can carry short-lived authorization codes in their query strings.
         builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
-            .AddCookie(options =>
-            {
-                var dev = builder.Environment.IsDevelopment();
-                options.Cookie.Name = dev ? "HeroesWatch.Development.Session" : "__Host-HeroesWatch.Session";
-                options.Cookie.Path = "/";
-                options.Cookie.HttpOnly = true;
-                options.Cookie.IsEssential = true;
-                options.Cookie.SameSite = SameSiteMode.Lax;
-                options.Cookie.SecurePolicy = dev ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
-                options.LoginPath = "/login";
-                options.AccessDeniedPath = "/login";
-                options.ExpireTimeSpan = TimeSpan.FromDays(1);
-                options.SlidingExpiration = true;
-                // Each authenticated page starts a fresh idle window, including tickets from the previous policy.
-                options.Events.OnValidatePrincipal = async context =>
-                {
-                    var now = context.Options.TimeProvider!.GetUtcNow();
-                    var idleWindow = context.Options.ExpireTimeSpan;
-                    if (context.Properties.IssuedUtc is not { } lastActivity || now - lastActivity >= idleWindow)
-                    {
-                        context.RejectPrincipal();
-                        await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-                        return;
-                    }
-                    MemberSession.MinimizeSessionClaims(context);
-                    context.Properties.IssuedUtc = now;
-                    context.Properties.ExpiresUtc = now + idleWindow;
-                    context.Properties.IsPersistent = true;
-                    context.ShouldRenew = true;
-                };
-            })
+            .AddCookie(options => MemberSession.ConfigureCookie(options, builder.Environment.IsDevelopment()))
             .AddHeroesWatchExternalSignIn(builder.Configuration);
         builder.Services.AddAuthorization();
         builder.Services.AddPublicAssetCompression();

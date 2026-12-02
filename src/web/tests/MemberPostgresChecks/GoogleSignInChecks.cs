@@ -22,7 +22,7 @@ internal static class GoogleSignInChecks
     private const string QueueEmail = "fixture-background@example.test";
     private const string HiddenSource = "Never Public Forum Fixture";
 
-    internal static async Task RunAsync(AccountStore store, string directory, FixtureState state)
+    internal static async Task RunAsync(AccountStore store, string directory, FixtureState state, RehearsalClock clock)
     {
         var queueMember = SignIn(store, QueueSubject, QueueEmail);
         store.SetNickname(queueMember.Id, "QuietSage");
@@ -38,33 +38,60 @@ internal static class GoogleSignInChecks
             EnvironmentName = "Development"
         });
         builder.Configuration.Sources.Clear();
-        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        var settings = new Dictionary<string, string?>
         {
             ["Authentication:Google:ClientId"] = "fixture-client",
-            ["Authentication:Google:ClientSecret"] = "fixture-credential"
-        });
+            ["Authentication:Google:ClientSecret"] = "fixture-credential",
+            ["Authentication:Yandex:ClientId"] = "fixture-yandex-client",
+            ["Authentication:Yandex:ClientSecret"] = "fixture-yandex-credential"
+        };
+        foreach (var name in new[] { "Host", "Port", "FromAddress", "Username", "Password" })
+            settings[$"Accounts:Mail:{name}"] = Environment.GetEnvironmentVariable($"Accounts__Mail__{name}");
+        builder.Configuration.AddInMemoryCollection(settings);
         builder.Logging.ClearProviders();
         builder.WebHost.UseTestServer();
         builder.Services.AddDataProtection().SetApplicationName("HeroesWatch.GoogleRehearsal")
             .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(directory, "fixture-google-keys")));
         builder.Services.AddSingleton(store);
-        builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton(new CommunityReputationReader(forum, TimeProvider.System));
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddSingleton(new CommunityReputationReader(forum, clock));
         builder.Services.AddSingleton<CommunityReputationRefreshQueue>();
         builder.Services.AddHostedService(services => services.GetRequiredService<CommunityReputationRefreshQueue>());
         builder.Services.AddSingleton<MemberSession>();
+        builder.Services.AddSingleton<EmailRequester>();
         builder.Services.AddSingleton<SignInMail>();
         builder.Services.AddSingleton<ExternalSignIn>();
         builder.Services.AddRazorPages();
         builder.Services.AddAuthorization();
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
-            .AddCookie(options => options.LoginPath = "/login")
+            .AddCookie(options =>
+            {
+                MemberSession.ConfigureCookie(options, development: true);
+                options.TimeProvider = clock;
+            })
             .AddHeroesWatchExternalSignIn(builder.Configuration);
-        builder.Services.PostConfigure<OAuthOptions>("Google", options => options.Backchannel = googleChannel);
+        builder.Services.PostConfigure<CookieAuthenticationOptions>(ExternalSignIn.CookieScheme,
+            options => options.TimeProvider = clock);
+        builder.Services.PostConfigure<OAuthOptions>("Google", options =>
+        {
+            options.Backchannel = googleChannel;
+            options.TimeProvider = clock;
+        });
         await using var app = builder.Build();
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapRazorPages();
+
+        var mailbox = store.StartEmailChallenge(LinkEmail)
+            ?? throw new InvalidOperationException("The synthetic link owner requires a verified mailbox.");
+        var linkingMember = store.ConsumeEmailChallenge(mailbox.Token, mailbox.Code)
+            ?? throw new InvalidOperationException("Could not create the synthetic link owner.");
+        clock.Advance(TimeSpan.FromSeconds(61));
+        app.MapPost("/fixture/link-owner", async (HttpContext context) =>
+        {
+            await MemberSession.SignInAsync(context, linkingMember);
+            return Results.NoContent();
+        });
         await app.StartAsync();
         using var client = app.GetTestClient();
         client.BaseAddress = new Uri("https://heroeswatch.example.test");
@@ -93,9 +120,7 @@ internal static class GoogleSignInChecks
               "A migrated provider binding signs in using the stable subject even after the claimed email changes.");
         VerifyPublic(await first.PageAsync($"/u/hero/{FirstNickname}"), FirstNickname, "-2 QP", 4, true, true);
         VerifyPublic(await first.PageAsync($"/u/hero/{SecondNickname}"), SecondNickname, "4 QP", 3, false, false);
-        Check(store.SignInExternal("Google", SecondSubject, SecondEmail, emailIsTrusted: true,
-            currentMemberId: state.FirstId) is { Status: ExternalLoginStatus.Conflict, Member: null },
-            "A link attempt cannot overwrite another account's Google subject binding.");
+        await VerifyLinkProviderAsync(OpenBrowser(), OpenBrowser(), first, provider, store, linkingMember, clock);
         Check(store.FindMember(state.SecondId)?.Email == SecondEmail,
             "A signed-in account cannot take another member's existing Google binding.");
 
@@ -161,24 +186,116 @@ internal static class GoogleSignInChecks
             "A public profile discloses no private email, provider subject, shortcut or settings control.");
     }
 
+    private static async Task VerifyLinkProviderAsync(Session owner, Session anotherSession, Session anotherMember,
+        GoogleFixture provider, AccountStore store, Member member, RehearsalClock clock)
+    {
+        const string settings = "/account";
+        const string confirmHandler = "ConfirmProviderLink";
+        var codeFile = Environment.GetEnvironmentVariable("HEROESWATCH_FIXTURE_PROVIDER_LINK_CODE_FILE")
+            ?? throw new InvalidOperationException("The private SMTP fixture is required for provider-link coverage.");
+        foreach (var browser in new[] { owner, anotherSession })
+            Check((await browser.SendAsync("/fixture/link-owner", new FormUrlEncodedContent([]))).Status ==
+                HttpStatusCode.NoContent, "The synthetic member has two independent registered sessions.");
+
+        Check(!IsOAuth(await owner.PostRazorAsync(settings, confirmHandler, ("LinkCode", "00000000"))),
+            "A signed-in session without a new mailbox proof cannot challenge an added provider.");
+        await RequestCode();
+        var stale = await File.ReadAllTextAsync(codeFile);
+        foreach (var browser in new[] { anotherSession, anotherMember })
+            Check(!IsOAuth(await browser.PostRazorAsync(settings, confirmHandler, ("LinkCode", stale))),
+                "The existing-method proof cannot be used by another session or member.");
+        clock.Advance(TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(1)));
+        Check(!IsOAuth(await owner.PostRazorAsync(settings, confirmHandler, ("LinkCode", stale))),
+            "Mailbox proof expires five minutes from issuance.");
+
+        owner.ExpireMailWaitCookie();
+        await RequestCode();
+        var valid = await File.ReadAllTextAsync(codeFile);
+        var authorized = await owner.PostRazorAsync(settings, confirmHandler, ("LinkCode", valid), ("provider", "Yandex"));
+        Check(authorized.Status == HttpStatusCode.Redirect && authorized.Location?.Host == "accounts.google.com",
+            "A valid code authorizes the recorded provider only, regardless of a provider value posted at confirmation.");
+        // A mailbox grant cannot be reused or redirected to another account. This separate store check
+        // exercises the atomic binding guard as well as the Account route's cookie isolation above.
+        var isolated = store.CreateMemberSession(member.Id);
+        var grant = store.GrantProviderLink(member.Id, isolated.Token, "Google", clock.GetUtcNow().AddMinutes(4))!;
+        Check(grant is not null &&
+              store.LinkExternalForSession(member.Id, isolated.Token, grant, "Yandex", "synthetic-unrelated-subject")
+                  .Status != ExternalLoginStatus.Linked,
+            "The persisted proof is bound to the exact provider.");
+        await FinishGoogleAsync(owner, provider, authorized.Location!, LinkSubject, "provider-address@example.test",
+            verified: true, expectedLocation: settings);
+        Check(!IsOAuth(await owner.PostRazorAsync(settings, confirmHandler, ("LinkCode", valid))),
+            "A completed mailbox proof cannot authorize a second provider challenge.");
+        Check(store.SignInExternal("Google", LinkSubject, "changed-provider@example.test", emailIsTrusted: false)
+                .Member?.Id == member.Id &&
+              store.GetLinkedProviders(member.Id).SequenceEqual(["Google"]),
+            "Exactly the verified member gained the intended provider, usable by its stable subject.");
+
+        // Use a genuinely fresh proof to attempt a provider already owned by the test peer.
+        var conflictSession = store.CreateMemberSession(member.Id);
+        var conflictGrant = store.GrantProviderLink(member.Id, conflictSession.Token, "Google", clock.GetUtcNow().AddMinutes(4))!;
+        Check(conflictGrant is not null &&
+              store.LinkExternalForSession(member.Id, conflictSession.Token, conflictGrant, "Google", SecondSubject)
+                  .Status != ExternalLoginStatus.Linked &&
+              store.SignInExternal("Google", SecondSubject, null, emailIsTrusted: false).Member?.Email == SecondEmail,
+            "A valid proof still cannot overwrite a provider subject held by another member.");
+        var duplicateGrant = store.GrantProviderLink(member.Id, isolated.Token, "Google", clock.GetUtcNow().AddMinutes(4))!;
+        Check(duplicateGrant is not null &&
+              store.LinkExternalForSession(member.Id, isolated.Token, duplicateGrant, "Google", LinkSubject)
+                  .Status == ExternalLoginStatus.Linked &&
+              store.LinkExternalForSession(member.Id, isolated.Token, duplicateGrant, "Google", LinkSubject)
+                  .Status != ExternalLoginStatus.Linked,
+            "An idempotent binding consumes its fresh proof once and generates no added-method event.");
+
+        var retiredSession = store.CreateMemberSession(member.Id);
+        var pendingGrant = store.GrantProviderLink(member.Id, retiredSession.Token, "Yandex", clock.GetUtcNow().AddMinutes(4))!;
+        store.RevokeMemberSession(member.Id, retiredSession.Token);
+        Check(pendingGrant is not null &&
+              store.LinkExternalForSession(member.Id, retiredSession.Token, pendingGrant, "Yandex",
+                  "synthetic-never-added-yandex").Status != ExternalLoginStatus.Linked,
+            "Signing out invalidates a previously granted provider change before the binding transaction.");
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        owner.ExpireMailWaitCookie();
+        await RequestCode("Yandex");
+        var yandexCode = await File.ReadAllTextAsync(codeFile);
+        var yandex = await owner.PostRazorAsync(settings, confirmHandler, ("LinkCode", yandexCode), ("provider", "Google"));
+        Check(yandex.Status == HttpStatusCode.Redirect && yandex.Location is { IsAbsoluteUri: true } yandexLocation &&
+              yandexLocation.Host is "oauth.yandex.com" or "oauth.yandex.ru" &&
+              store.GetLinkedProviders(member.Id).SequenceEqual(["Google"]),
+            "Yandex requires its own mailbox proof and a provider callback before any binding is recorded.");
+
+        async Task RequestCode(string method = "Google")
+        {
+            var pending = await owner.PostRazorAsync(settings, "LinkProvider", ("provider", method));
+            Check(pending.Status == HttpStatusCode.Redirect &&
+                new Uri(owner.BaseAddress, pending.Location!).AbsolutePath == settings,
+                "Linking starts with an existing-mailbox confirmation before leaving the site.");
+            var confirmation = await owner.PageAsync(settings);
+            Check(confirmation.QuerySelector("input[name='LinkCode']") is not null &&
+                  !confirmation.DocumentElement!.OuterHtml.Contains(LinkEmail, StringComparison.Ordinal),
+                "The settings confirmation shows a code form without the member's private mailbox.");
+        }
+    }
+
+    private static bool IsOAuth((HttpStatusCode Status, Uri? Location, string Content) result) =>
+        result.Location is { IsAbsoluteUri: true } location &&
+        location.Host is "accounts.google.com" or "oauth.yandex.ru" or "oauth.yandex.com";
+
     private static async Task CompleteGoogleAsync(Session browser, GoogleFixture provider, string subject, string email,
         bool verified, string entry, string handler, string expectedLocation)
     {
-        provider.Identity = new { sub = subject, email, email_verified = verified, hd = "example.test" };
-        var page = await browser.PageAsync(entry);
-        var form = page.QuerySelectorAll("#main-content form").FirstOrDefault(candidate =>
-            candidate.GetAttribute("action")?.Contains($"handler={handler}", StringComparison.Ordinal) == true)
-            ?? throw new InvalidOperationException("The synthetic Google sign-in form is not present.");
-        var token = form.QuerySelector("input[name='__RequestVerificationToken']")!.GetAttribute("value")!;
-        var challenge = await browser.SendAsync(form.GetAttribute("action")!,
-            new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["provider"] = "Google",
-                ["__RequestVerificationToken"] = token
-            }));
+        var challenge = await browser.PostRazorAsync(entry, handler, ("provider", "Google"));
         Check(challenge.Status == HttpStatusCode.Redirect && challenge.Location?.Host == "accounts.google.com",
             "The real Google entry point creates a protected provider challenge.");
-        var parameters = QueryHelpers.ParseQuery(challenge.Location!.Query);
+        await FinishGoogleAsync(browser, provider, challenge.Location!, subject, email, verified, expectedLocation);
+    }
+
+    private static async Task FinishGoogleAsync(Session browser, GoogleFixture provider, Uri challenge,
+        string subject, string email, bool verified, string expectedLocation)
+    {
+        provider.Identity = new { sub = subject, email, email_verified = verified, hd = "example.test" };
+        var parameters = QueryHelpers.ParseQuery(challenge.Query);
         Check(parameters.ContainsKey("code_challenge") && parameters.ContainsKey("state"),
             "The real OAuth challenge uses correlation and PKCE.");
         var callback = await browser.SendAsync(QueryHelpers.AddQueryString("/signin-google", new Dictionary<string, string?>
@@ -209,6 +326,31 @@ internal static class GoogleSignInChecks
     private sealed class Session(HttpClient client, IOptionsMonitor<CookieAuthenticationOptions> cookieOptions)
     {
         private readonly CookieContainer cookies = new();
+        internal Uri BaseAddress => client.BaseAddress!;
+
+        internal async Task<(HttpStatusCode Status, Uri? Location, string Content)> PostRazorAsync(
+            string pagePath, string handler, params (string Key, string Value)[] fields)
+        {
+            var page = await PageAsync(pagePath);
+            var forms = page.QuerySelectorAll("#main-content form");
+            var form = forms.FirstOrDefault(candidate =>
+                candidate.GetAttribute("action")?.Contains($"handler={handler}", StringComparison.Ordinal) == true);
+            var action = form?.GetAttribute("action") ?? $"{pagePath}?handler={handler}";
+            var token = (form?.QuerySelector("input[name='__RequestVerificationToken']") ??
+                page.QuerySelector("input[name='__RequestVerificationToken']"))!.GetAttribute("value")!;
+            var values = fields.Select(pair => new KeyValuePair<string, string>(pair.Key, pair.Value))
+                .Append(new("__RequestVerificationToken", token));
+            return await SendAsync(action, new FormUrlEncodedContent(values));
+        }
+
+        internal void ExpireMailWaitCookie()
+        {
+            // CookieContainer uses wall time. Keep this browser's one-minute quiet period in sync
+            // with the fixture clock, which has already advanced by five minutes.
+            foreach (Cookie cookie in cookies.GetCookies(BaseAddress))
+                if (cookie.Name.EndsWith(".MailWait", StringComparison.Ordinal))
+                    cookie.Expired = true;
+        }
 
         internal AuthenticationTicket? ReadTicket(string scheme)
         {
@@ -281,7 +423,7 @@ internal static class GoogleSignInChecks
         {
             var uri = request.RequestUri!;
             var query = QueryHelpers.ParseQuery(uri.Query);
-            Check(uri.Host == "heroescommunity.com" && query["UserName"] == HiddenSource &&
+            Check(uri.Scheme == "https" && uri.Host == "heroescommunity.com" && query["UserName"] == HiddenSource &&
                   query.Count == 2 && !request.Headers.Contains("Cookie"),
                 "Only the selected public forum handle is sent by the private refresh.");
             Interlocked.Increment(ref calls);

@@ -18,8 +18,8 @@ internal static class ReaderChecks
             using var proxy = new FixtureForum(handle => FixtureForum.Profile(handle, points, stars));
             var reader = new CommunityReputationReader(proxy, new FixtureClock());
             var result = await reader.ReadAsync(Handle, CancellationToken.None);
-            Expect(result is { Handle: Handle } && result.QualityPoints == points && result.RedStars == stars,
-                "A valid public profile preserves signed points and counts red stars independently.");
+            Expect(result is { Handle: Handle, IsAuthenticated: true } && result.QualityPoints == points &&
+                result.RedStars == stars, "An authenticated forum response preserves signed points and the actual red-star count.");
             Expect(proxy.Calls == 1, "The profile reader makes a single request.");
         }
 
@@ -36,6 +36,17 @@ internal static class ReaderChecks
         {
             Headers = { Location = new Uri("https://unrelated.example.test/") }
         }, "A redirect is not a readable public profile.");
+        using (var insecure = new FixtureForum(_ => new HttpResponseMessage(HttpStatusCode.Found)
+        {
+            Headers = { Location = new Uri("http://heroescommunity.com/member.php3?action=viewprofile&UserName=Moon%20Knight") }
+        }))
+        using (var reader = new CommunityReputationReader(insecure, new FixtureClock()))
+        {
+            Expect(await reader.ReadAsync(Handle, CancellationToken.None) is null && insecure.Calls == 1,
+                "A downgrade to the same forum over HTTP stays unavailable without a fallback request.");
+        }
+        await ExpectUnavailable(_ => throw new HttpRequestException("Fixture TLS negotiation failed."),
+            "An unavailable HTTPS connection produces no synthetic score.");
         await ExpectUnavailable(_ => FixtureForum.ProfileText(new string('x', 1024 * 1024)),
             "An excessive response is unavailable.");
         await CheckEarlyFramingAsync();
@@ -70,7 +81,7 @@ internal static class ReaderChecks
         var normal = FixtureForum.ProfileMarkup(Handle, "12", 2);
         var endOfValue = normal.LastIndexOf("</td>", StringComparison.Ordinal) + "</td>".Length;
         await ExpectBoundedProfileAsync(normal[..endOfValue] + "</tr><tr><td><b>", "Post Count:",
-            new(Handle, 12, 2));
+            new(Handle, 12, 2, IsAuthenticated: true));
     }
 
     private static async Task ExpectBoundedProfileAsync(string beforeMarker, string marker,
@@ -171,8 +182,8 @@ internal sealed class FixtureForum(Func<string, HttpResponseMessage> respond,
     {
         var uri = request.RequestUri ?? throw new InvalidOperationException("Missing profile URI.");
         Expect(request.Method == HttpMethod.Get &&
-            uri is { Scheme: "http", Host: "heroescommunity.com", AbsolutePath: "/member.php3" },
-            "The reader only uses the fixed public profile endpoint.");
+            uri is { Scheme: "https", Host: "heroescommunity.com", Port: 443, AbsolutePath: "/member.php3" },
+            "The reader only uses the fixed HTTPS profile endpoint.");
         var query = QueryHelpers.ParseQuery(uri.Query);
         Expect(query.Count == 2 && query["action"] == "viewprofile" && query["UserName"].Count == 1,
             "The reader sends only the canonical profile action and encoded handle.");

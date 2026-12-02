@@ -9,6 +9,8 @@
   <ItemGroup>
     <Compile Include="../../Accounts/PrivateFilePermissions.cs" Link="PrivateFilePermissions.cs" />
     <ProjectReference Include="../../HeroesWatch.Web.csproj" />
+    <EmbeddedResource Include="Schema/postgres-v2.sql" LogicalName="PostgresV2Catalog" />
+    <EmbeddedResource Include="Schema/postgres-v2.manifest" LogicalName="PostgresV2Manifest" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
   </ItemGroup>
 </Project>

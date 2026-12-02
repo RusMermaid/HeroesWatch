@@ -32,17 +32,20 @@ internal static class Validation
         return names;
     }
 
-    internal static void CheckSqlite(SqliteConnection db, SqliteTransaction tx)
+    internal static int CheckSqlite(SqliteConnection db, SqliteTransaction tx)
     {
-        if (Count(db, tx, "PRAGMA main.user_version") != 4)
-            throw new MigrationException("Expected SQLite member schema v4. Rehearse any source upgrade on a protected copy.");
+        var version = Count(db, tx, "PRAGMA main.user_version");
+        if (version is not (4 or 5))
+            throw new MigrationException("Expected SQLite member schema v4 or v5. Rehearse any source upgrade on a protected copy.");
+        var expected = MemberTables.ForSqliteVersion((int)version);
         var tables = Names(db, tx, "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'");
-        if (!tables.SetEquals(MemberTables.All.Select(t => t.Name)))
+        if (!tables.SetEquals(expected.Select(t => t.Name)))
             throw new MigrationException("SQLite tables differ from the supported member schema.");
-        foreach (var table in MemberTables.All)
+        foreach (var table in expected)
         {
             var columns = Names(db, tx, $"SELECT name FROM pragma_table_xinfo('{table.Name}')");
-            if (!columns.SetEquals(table.Columns.Where(c => c.SqliteName != "rowid").Select(c => c.SqliteName ?? c.Name)))
+            var physicalColumns = table.Columns.Where(c => c.SqliteName != "rowid" && (version >= 5 || c.V4Default is null));
+            if (!columns.SetEquals(physicalColumns.Select(c => c.SqliteName ?? c.Name)))
                 throw new MigrationException($"SQLite columns differ in {table.Name}.");
         }
 
@@ -53,12 +56,13 @@ internal static class Validation
         using var reader = references.ExecuteReader();
         if (reader.Read())
             throw new MigrationException("SQLite foreign_key_check found an invalid relationship.");
+        return (int)version;
     }
 
     internal static void CheckPostgres(NpgsqlConnection db, NpgsqlTransaction tx)
     {
         // An unexpected policy must produce an error instead of silently hiding source or target rows.
-        using (var policy = Command(db, tx, "SET LOCAL row_security = off; SET LOCAL lock_timeout = '15s'"))
+        using (var policy = Command(db, tx, "SET LOCAL search_path = pg_catalog; SET LOCAL row_security = off; SET LOCAL lock_timeout = '15s'"))
             policy.ExecuteNonQuery();
         using (var identity = Command(db, tx, """
             SELECT current_database() = 'heroeswatch_members'
@@ -71,7 +75,9 @@ internal static class Validation
                     AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid))
                 AND EXISTS (
                     SELECT 1 FROM pg_database d JOIN pg_roles o ON o.oid=d.datdba
-                    WHERE d.datname=current_database() AND o.rolname='heroeswatch_members_owner' AND NOT o.rolcanlogin)
+                    WHERE d.datname=current_database() AND o.rolname='heroeswatch_members_owner' AND NOT o.rolcanlogin
+                      AND pg_encoding_to_char(d.encoding)='UTF8' AND d.datlocprovider='c'
+                      AND d.datcollate='C' AND d.datctype='C')
                 AND NOT has_database_privilege(current_user, current_database(), 'CREATE')
                 AND NOT has_database_privilege(current_user, current_database(), 'TEMPORARY')
                 AND (SELECT count(*) FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner
@@ -114,17 +120,9 @@ internal static class Validation
         if (!tables.SetEquals(MemberTables.All.Select(t => t.Identifier(true)).Append("member_private.schema_version")))
             throw new MigrationException("PostgreSQL tables differ from the supported member schema.");
         if (Count(db, tx, "SELECT count(*) FROM member_private.schema_version") != 1 ||
-            Count(db, tx, "SELECT count(*) FROM member_private.schema_version WHERE version=1") != 1)
-            throw new MigrationException("Expected version 1 of the PostgreSQL member schema.");
-        foreach (var table in MemberTables.All)
-        {
-            var columns = Names(db, tx, $"""
-                SELECT column_name FROM information_schema.columns
-                WHERE table_schema='{table.Schema}' AND table_name='{table.Name}'
-                """);
-            if (!columns.SetEquals(table.Columns.Select(c => c.Name)))
-                throw new MigrationException($"PostgreSQL columns differ in {table.Name}.");
-        }
+            Count(db, tx, "SELECT count(*) FROM member_private.schema_version WHERE version=2") != 1)
+            throw new MigrationException("Expected version 2 of the PostgreSQL member schema.");
+        PostgresSchemaContract.Check(db, tx);
     }
 
     internal static void CheckProfiles(DbConnection db, DbTransaction tx)

@@ -21,6 +21,30 @@ internal static class PrivateFilePermissions
     internal static bool IsPrivate(FileSystemInfo item) => OperatingSystem.IsWindows() ? HasPrivateAcl(item) :
         HasPrivateUnixPath(item);
 
+    internal static bool IsPrivateSqliteCheckpoint(string directory)
+    {
+        var parent = new DirectoryInfo(directory);
+        if (!parent.Exists || parent.Attributes.HasFlag(FileAttributes.ReparsePoint) || !IsPrivate(parent))
+            return false;
+
+        var path = Path.Combine(parent.FullName, "accounts.sqlite3");
+        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+        {
+            var item = new FileInfo(path + suffix);
+            if (item.LinkTarget is not null || Directory.Exists(item.FullName))
+                return false;
+            if (!item.Exists)
+            {
+                if (suffix.Length == 0)
+                    return false;
+                continue;
+            }
+            if (item.Attributes.HasFlag(FileAttributes.ReparsePoint) || !IsPrivate(item))
+                return false;
+        }
+        return true;
+    }
+
     internal static bool IsTrustedUnixOwner(uint owner, uint effectiveUser) => owner == 0 || owner == effectiveUser;
 
     private static bool HasPrivateUnixPath(FileSystemInfo item)

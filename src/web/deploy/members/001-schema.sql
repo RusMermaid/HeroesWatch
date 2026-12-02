@@ -110,14 +110,19 @@ SELECT NOT EXISTS (SELECT 1 FROM member_private.schema_version) AS fresh
 \else
     DO $version$
     BEGIN
-        IF (SELECT count(*) = 1 AND min(version) = 1 FROM member_private.schema_version) IS NOT TRUE THEN
+        IF (SELECT count(*) = 1 AND min(version) IN (1, 2) FROM member_private.schema_version) IS NOT TRUE THEN
             RAISE EXCEPTION 'Unexpected member database schema version';
         END IF;
     END
     $version$;
 \endif
 
-REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA member_private, member_public FROM PUBLIC, heroeswatch_members_app;
+-- This script owns only the original tables. A replay on v2 must preserve the session and notification grants.
+REVOKE ALL PRIVILEGES ON TABLE member_private.schema_version, member_private.member_statuses,
+    member_private.reputation_awards, member_private.members, member_private.external_logins,
+    member_private.member_nicknames, member_private.member_forum_reputation, member_private.saved_community_profiles,
+    member_private.community_roster, member_private.email_challenges, member_private.email_issuance,
+    member_public.member_public_profiles, member_public.member_public_handles FROM PUBLIC, heroeswatch_members_app;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA member_private, member_public FROM PUBLIC, heroeswatch_members_app;
 GRANT SELECT ON member_private.schema_version, member_private.member_statuses, member_private.reputation_awards TO heroeswatch_members_app;
 GRANT SELECT, INSERT ON member_private.members, member_private.external_logins TO heroeswatch_members_app;

@@ -73,6 +73,8 @@
                     {
                         <text>This name appears on your public Heroes Watch profile and in the menu when you sign in.</text>
                     }
+                    Your account can create up to five nickname-based profile addresses. Once you reach the limit,
+                    a new nickname keeps your current address. You can still reuse an address your account already holds.
                 </p>
                 <div class="account-nickname-row">
                     <input asp-for="Nickname" type="text" required maxlength="64" autocomplete="nickname"
@@ -148,6 +150,10 @@
                 {
                     var checkedUtc = reading.CapturedAt.ToUniversalTime();
                     <span>Last read <time datetime="@checkedUtc.ToString("O", CultureInfo.InvariantCulture)">@checkedUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
+                    @if (!reading.IsAuthenticated)
+                    {
+                        <span id="private-forum-reading-provenance">This saved reading predates HTTPS verification and is visible only in your account.</span>
+                    }
                 }
                 @if (Model.Reputation.LastFailureAt is { } failure && (reading is null || failure > reading.CapturedAt))
                 {
@@ -162,6 +168,24 @@
         }
 
         <div class="account-reputation-actions">
+            @if (AccountStore.CanImportForumReputation(Model.CommunityHandle))
+            {
+                var hidden = Model.Reputation.PublicForumReputationHidden;
+                <form id="forum-reputation-visibility" method="post" asp-page-handler="SetForumReputationVisibility">
+                    <input type="hidden" name="visible" value="@(hidden ? "true" : "false")">
+                    <button class="account-text-button" type="submit" aria-describedby="public-forum-visibility-status">@(hidden ? "Show on public profile" : "Hide from public profile")</button>
+                    <p class="account-option-status" id="public-forum-visibility-status">
+                        @if (hidden)
+                        {
+                            <text>Your verified forum link and scores are hidden from your public profile. Private readings are available here.</text>
+                        }
+                        else
+                        {
+                            <text>Your verified forum link can appear publicly. Public scores require an HTTPS reading for that profile. Hiding them keeps your private reading.</text>
+                        }
+                    </p>
+                </form>
+            }
             @foreach (var candidate in alternatives)
             {
                 <form method="post" asp-page-handler="FollowReputation">
@@ -207,20 +231,42 @@
                         {
                             <span class="account-option-status">Linked</span>
                         }
-                        else if (provider.Enabled)
+                        else if (provider.Enabled && Model.LinkMailEnabled && Model.PendingLinkProvider is null)
                         {
                             <form method="post" asp-page-handler="LinkProvider">
                                 <input type="hidden" name="provider" value="@provider.Name">
                                 <button class="account-text-button" type="submit">Link @providerName</button>
                             </form>
                         }
-                        else
+                        else if (!provider.Enabled)
                         {
                             <span class="account-option-status">Setup pending</span>
+                        }
+                        else if (!Model.LinkMailEnabled)
+                        {
+                            <span class="account-option-status">Email confirmation unavailable</span>
+                        }
+                        else if (Model.PendingLinkProvider == provider.Name)
+                        {
+                            <span class="account-option-status">Awaiting your code</span>
                         }
                     </li>
                 }
             </ul>
+            @if (Model.PendingLinkProvider is { } pendingProvider)
+            {
+                var providerName = pendingProvider == "Yandex" ? "Yandex ID" : "Google";
+                <form method="post" asp-page-handler="ConfirmProviderLink" class="account-form">
+                    <p id="link-code-help">Enter the eight-digit code sent to your verified mailbox to add @providerName. Finish within five minutes of requesting the code. We’ll email you when the method is added.</p>
+                    <label for="LinkCode">Confirmation code</label>
+                    <input id="LinkCode" name="LinkCode" type="text" required minlength="8" maxlength="8" pattern="[0-9]{8}"
+                           autocomplete="one-time-code" inputmode="numeric" aria-describedby="link-code-help">
+                    <button class="account-action" type="submit">Continue to @providerName</button>
+                </form>
+                <form method="post" asp-page-handler="CancelProviderLink">
+                    <button class="account-text-button" type="submit">Cancel confirmation</button>
+                </form>
+            }
         </section>
 
         <section class="account-panel" aria-labelledby="community-heading">
@@ -282,10 +328,6 @@
                     <p class="account-option-status" id="forum-profile-hint">Only you can see this shortcut. Leave it blank and save to remove it.</p>
                     <button class="account-action" type="submit">Save shortcut</button>
                 </form>
-                @if (Model.CommunityHandle is not null || Model.SavedCommunityHandle is not null)
-                {
-                    <p class="account-option-status account-forum-note">Profile links go to Heroes Community’s HTTP site.</p>
-                }
             </div>
         </section>
     </div>

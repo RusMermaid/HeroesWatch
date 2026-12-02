@@ -253,8 +253,10 @@ def site_url(args, *, extra_environment=None, data_directory=None):
         log = Path(temp) / "kestrel.log"
         environment = {
             name: value for name, value in os.environ.items()
-            if not name.casefold().replace("__", ":").startswith(("accounts:", "authentication:"))
+            if name.upper() not in {"DOTNET_ENVIRONMENT", "ASPNETCORE_ENVIRONMENT"}
+            and not name.casefold().replace("__", ":").startswith(("accounts:", "authentication:"))
         }
+        environment["ASPNETCORE_ENVIRONMENT"] = "Development"
         if extra_environment:
             environment.update(extra_environment)
         environment["Accounts__DataDirectory"] = str(data_directory or Path(temp) / "accounts")

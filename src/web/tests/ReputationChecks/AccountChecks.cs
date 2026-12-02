@@ -64,13 +64,18 @@ internal static partial class AccountChecks
         builder.Services.AddSingleton<CommunityReputationRefreshQueue>();
         builder.Services.AddHostedService(services => services.GetRequiredService<CommunityReputationRefreshQueue>());
         builder.Services.AddSingleton<MemberSession>();
+        builder.Services.AddSingleton<EmailRequester>();
         builder.Services.AddSingleton<SignInMail>();
         builder.Services.AddSingleton<ExternalSignIn>();
         builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(directory, "keys")));
         builder.Services.AddRazorPages();
         builder.Services.AddAuthorization();
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
-            .AddCookie(options => options.LoginPath = "/login");
+            .AddCookie(options =>
+            {
+                MemberSession.ConfigureCookie(options, development: true);
+                options.TimeProvider = clock;
+            });
 
         await using var app = builder.Build();
         app.UseAuthentication();
@@ -119,8 +124,8 @@ internal static partial class AccountChecks
         }
         var bookmarked = await browser.SettledAccountAsync(queue);
         Expect(transport.Calls == 1 && bookmarked.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle &&
-            bookmarked.QuerySelector(".account-verified-community") is null,
-            "Visiting the profile reads its saved public shortcut without another click or a verified identity claim.");
+            bookmarked.QuerySelector(".account-verified-community, #forum-reputation-visibility") is null,
+            "A saved private shortcut refreshes without another click and has no public visibility control.");
 
         await PostAccountFormAsync(browser, "SaveNickname", [new("Nickname", "Fixture Lookout")]);
         var followed = await browser.PageAsync("/account");
@@ -135,6 +140,7 @@ internal static partial class AccountChecks
             !publicPage.Body!.TextContent.Contains(handle, StringComparison.Ordinal),
             "The public pages do not expose the saved reputation source or its account panel.");
         clock.Advance(TimeSpan.FromHours(24));
+        browser = await TestBrowser.SignInAsync(client, member.Id);
         unavailable = true;
         await CheckAnonymousReadingAsync(store, outsider, member, transport, queue);
         var stale = await browser.SettledAccountAsync(queue);
@@ -149,6 +155,7 @@ internal static partial class AccountChecks
             "Withdrawing consent hides the followed source without changing local points.");
 
         clock.Advance(TimeSpan.FromDays(1));
+        browser = await TestBrowser.SignInAsync(client, member.Id);
         var restarted = new AccountStore(directory, clock, founderMemberId: founder.Id);
         restarted.Initialize();
         Expect(!restarted.TryStartAutomaticReputationFollow(member.Id, handle) &&
@@ -165,11 +172,14 @@ internal static partial class AccountChecks
         ExpectSettings(noReading);
 
         clock.Advance(TimeSpan.FromDays(1));
+        browser = await TestBrowser.SignInAsync(client, member.Id);
+        approvedBrowser = await TestBrowser.SignInAsync(client, verified.Id);
         unavailable = false;
         var approved = await approvedBrowser.SettledAccountAsync(queue);
         Expect(transport.Calls == 4 && approved.QuerySelector(".account-verified-community") is not null &&
             approved.QuerySelector(".account-reputation-profile") is not null,
             "The automatically followed approved source is updated after a later successful reading.");
+        await CheckForumVisibilityAsync(store, approvedBrowser, outsider, verified, rosterHandle, transport);
         await PostAccountFormAsync(approvedBrowser, "SaveCommunityProfile", [new("CommunityProfile", "Another Bookmark")]);
         var sameSource = await approvedBrowser.PageAsync("/account");
         Expect(transport.Calls == 4 && sameSource.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == rosterHandle,
@@ -204,6 +214,42 @@ internal static partial class AccountChecks
             founder, verified, dj, transport, clock, directory);
         await CheckNicknameChoicesAsync(store, client, transport, directory, queue);
         await app.StopAsync();
+    }
+
+    private static async Task CheckForumVisibilityAsync(AccountStore store, TestBrowser owner, TestBrowser visitor,
+        Member member, string forumHandle, FixtureForum transport)
+    {
+        const string handler = "SetForumReputationVisibility";
+        const string control = "#forum-reputation-visibility button";
+        var profile = store.GetPublicProfileForMember(member.Id)
+            ?? throw new InvalidOperationException("The verified member needs a public profile.");
+        var profilePath = "/u/hero/" + Uri.EscapeDataString(profile.Handle);
+        var forumUrl = ForumReputationSnapshot.ProfileUrl(forumHandle);
+        var calls = transport.Calls;
+        var privateReading = store.GetReputation(member.Id).Forum;
+        Expect(privateReading is not null && (await owner.PageAsync("/account")).QuerySelector(control)?.TextContent.Trim() ==
+            "Hide from public profile", "An account with an eligible verified source can hide it.");
+        using (var missingToken = await owner.PostAsync("/account?handler=" + handler, [new("visible", "false")]))
+            Expect(missingToken.StatusCode == HttpStatusCode.BadRequest, "Forum visibility requires an antiforgery token.");
+
+        await PostAccountFormAsync(owner, handler);
+        var hiddenPublic = (await visitor.PageAsync(profilePath)).QuerySelector("#forum-reputation")!;
+        Expect(hiddenPublic.QuerySelector(".forum-reputation-status")?.TextContent.Trim() == "Not linked" &&
+            hiddenPublic.QuerySelector("a, .forum-reputation-points, .reputation-star") is null,
+            "The public profile hides the forum identity, score and stars together.");
+        var hiddenPrivate = await owner.PageAsync("/account");
+        Expect(hiddenPrivate.QuerySelector(control)?.TextContent.Trim() == "Show on public profile" &&
+            hiddenPrivate.QuerySelector(".account-reputation-profile")?.GetAttribute("href") == forumUrl,
+            "The account keeps the followed profile and lets the owner show it again.");
+        ExpectReading(hiddenPrivate.QuerySelector("#reputation-forum"), 4, 4);
+
+        await PostAccountFormAsync(owner, handler);
+        var restored = (await visitor.PageAsync(profilePath)).QuerySelector("#forum-reputation")!;
+        Expect(restored.QuerySelector("a.forum-reputation-profile")?.GetAttribute("href") == forumUrl,
+            "Showing the source restores the direct verified forum member link.");
+        ExpectReading(restored, 4, 4);
+        Expect(store.GetReputation(member.Id).Forum == privateReading && transport.Calls == calls,
+            "Hiding and showing the verified source preserve the cached reading and require no new forum request.");
     }
 
     private static async Task CheckNicknameChoicesAsync(AccountStore store, HttpClient client, FixtureForum transport,
@@ -320,6 +366,9 @@ internal static partial class AccountChecks
     {
         private readonly CookieContainer cookies = new();
         internal Uri BaseAddress => client.BaseAddress!;
+
+        internal Task<TestBrowser> ReauthenticateAsync() =>
+            SignInAsync(client, memberId ?? throw new InvalidOperationException("Expected a signed-in fixture member."));
 
         internal static async Task<TestBrowser> SignInAsync(HttpClient client, string id)
         {

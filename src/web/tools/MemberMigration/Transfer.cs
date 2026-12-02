@@ -14,16 +14,16 @@ internal static class Transfer
         using var sqlite = Files.OpenSqlite(options.SqlitePath, readOnly: true);
         var dataVersion = DataVersion(sqlite);
         using var sqliteTx = sqlite.BeginTransaction(deferred: true);
-        Validation.CheckSqlite(sqlite, sqliteTx);
+        var sourceVersion = Validation.CheckSqlite(sqlite, sqliteTx);
         Validation.CheckProfiles(sqlite, sqliteTx);
         using var pgTx = pg.BeginTransaction(IsolationLevel.ReadCommitted);
         Validation.CheckPostgres(pg, pgTx);
 
         var imported = options.Operation == "import" && IsEmpty(pg, pgTx);
         if (imported)
-            Copy(sqlite, sqliteTx, pg, pgTx);
+            Copy(sqlite, sqliteTx, pg, pgTx, sourceVersion);
 
-        var counts = Compare(sqlite, sqliteTx, pg, pgTx);
+        var counts = Compare(sqlite, sqliteTx, pg, pgTx, sourceVersion);
         CheckRosterSequence(pg, pgTx, repair: options.Operation == "import");
         Validation.CheckProfiles(pg, pgTx);
         Validation.CheckMembers(sqlite, sqliteTx, pg, pgTx, options.Members);
@@ -52,13 +52,15 @@ internal static class Transfer
             using (var sqlite = Files.OpenSqlite(staging, readOnly: false))
             using (var sqliteTx = sqlite.BeginTransaction(deferred: false))
             {
-                Validation.CheckSqlite(sqlite, sqliteTx);
+                var version = Validation.CheckSqlite(sqlite, sqliteTx);
+                if (version != 5)
+                    throw new MigrationException("The current SQLite initializer did not produce the required v5 rollback template.");
                 if (!IsEmpty(sqlite, sqliteTx))
                     throw new MigrationException("The current SQLite initializer produced a populated rollback template.");
-                Copy(pg, pgTx, sqlite, sqliteTx);
+                Copy(pg, pgTx, sqlite, sqliteTx, version);
                 Validation.CheckSqlite(sqlite, sqliteTx);
                 Validation.CheckProfiles(sqlite, sqliteTx);
-                counts = Compare(sqlite, sqliteTx, pg, pgTx);
+                counts = Compare(sqlite, sqliteTx, pg, pgTx, version);
                 Validation.CheckMembers(pg, pgTx, sqlite, sqliteTx, options.Members);
                 sqliteTx.Commit();
             }
@@ -115,11 +117,14 @@ internal static class Transfer
         return true;
     }
 
-    private static void Copy(DbConnection source, DbTransaction sourceTx, DbConnection target, DbTransaction targetTx)
+    private static void Copy(DbConnection source, DbTransaction sourceTx, DbConnection target, DbTransaction targetTx,
+        int sqliteVersion)
     {
         foreach (var table in MemberTables.All)
         {
-            using var select = table.Select(source, sourceTx);
+            if (table.FirstSqliteVersion > sqliteVersion && table.V4Source is null)
+                continue;
+            using var select = table.Select(source, sourceTx, sqliteVersion);
             using var reader = select.ExecuteReader();
             using var write = table.Insert(target, targetTx);
             while (reader.Read())
@@ -131,13 +136,21 @@ internal static class Transfer
         }
     }
 
-    private static long[] Compare(SqliteConnection sqlite, SqliteTransaction sqliteTx, NpgsqlConnection pg, NpgsqlTransaction pgTx)
+    private static long[] Compare(SqliteConnection sqlite, SqliteTransaction sqliteTx, NpgsqlConnection pg,
+        NpgsqlTransaction pgTx, int sqliteVersion)
     {
         var counts = new long[MemberTables.All.Length];
         for (var index = 0; index < MemberTables.All.Length; index++)
         {
             var table = MemberTables.All[index];
-            using var sqliteSelect = table.Select(sqlite, sqliteTx);
+            if (table.FirstSqliteVersion > sqliteVersion && table.V4Source is null)
+            {
+                // A v4 snapshot has neither security table. An exact destination must have no rows in either one.
+                if (Validation.Count(pg, pgTx, $"SELECT count(*) FROM {table.Identifier(true)}") != 0)
+                    throw Mismatch(table);
+                continue;
+            }
+            using var sqliteSelect = table.Select(sqlite, sqliteTx, sqliteVersion);
             using var pgSelect = table.Select(pg, pgTx);
             using var left = sqliteSelect.ExecuteReader();
             using var right = pgSelect.ExecuteReader();

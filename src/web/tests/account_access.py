@@ -392,7 +392,6 @@ def check_email_and_roster(base, mail, published, work, data):
            ["Account settings"], "successful sign-in lands on private account settings")
     expect([link.text for link in account.page.select(".account-reputation-profile")],
            [COMMUNITY_HANDLE], "approved forum profile is selected on that first visit")
-    expect_member_cookie(account)
     expect("no-store" in account.cache_control, True, "private account contents are not cacheable")
     expect_private_address_absent(account, EMAIL)
     expect(forum_profiles(account), [COMMUNITY_HANDLE], "approved forum profile links on first verified sign-in")
@@ -471,7 +470,6 @@ def run(published):
         with site_url(args, extra_environment=yandex_unconfigured, data_directory=data) as base:
             retained = BrowserSession(base, other_session).request("/account")
             expect(retained.status, 200, "member session survives a process restart")
-            expect_member_cookie(retained)
             expect_private_address_absent(retained, OTHER_EMAIL)
             expect(other_name in main_page_text(retained), True, "the same member persists across processes")
             expect(forum_profiles(retained, private_shortcut=True), [COMMUNITY_HANDLE], "bookmark survives restart")

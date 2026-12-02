@@ -4,15 +4,15 @@ using System.Text;
 
 namespace HeroesWatch.Web.Accounts;
 
-public sealed record ForumReputationSnapshot(string Handle, int QualityPoints, int RedStars, DateTimeOffset CapturedAt)
+public sealed record ForumReputationSnapshot(string Handle, int QualityPoints, int RedStars, DateTimeOffset CapturedAt,
+    bool IsAuthenticated = false)
 {
-    public static string ProfileUrl(string handle) =>
-        $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}";
+    public static string ProfileUrl(string handle) => CommunityReputationReader.ProfileUri(handle).AbsoluteUri;
 }
 
 public sealed record MemberReputation(long LocalPoints, string? FollowedHandle, ForumReputationSnapshot? Forum,
     DateTimeOffset? LastFailureAt, DateTimeOffset? NextRefreshAt, bool HasFounderBadge = false,
-    bool HasFollowDecision = false, MemberStatus Status = MemberStatus.Member)
+    bool HasFollowDecision = false, MemberStatus Status = MemberStatus.Member, bool PublicForumReputationHidden = false)
 {
     public int NewsReputation => AccountStore.InitialNewsReputation;
     public string StatusLabel => MemberStatusNames.Label(Status);
@@ -28,7 +28,8 @@ public sealed partial class AccountStore
     private const int RefreshAfterSuccess = 24 * 60 * 60;
     private const int RefreshAfterFailure = 60 * 60;
     private const string ClearForumSnapshot = """
-        quality_points = NULL, red_stars = NULL, captured_at = NULL, failed_at = NULL, lease_token = NULL
+        quality_points = NULL, red_stars = NULL, captured_at = NULL, authenticated_source = 0,
+        failed_at = NULL, lease_token = NULL
         """;
     private static void InitializeReputation(DbConnection connection, DbTransaction transaction)
     {
@@ -53,6 +54,10 @@ public sealed partial class AccountStore
             CREATE INDEX IF NOT EXISTS awards_by_member ON reputation_awards(member_id);
             """);
         schema.ExecuteNonQuery();
+    }
+
+    private static void RepairReputationFollows(DbConnection connection, DbTransaction transaction)
+    {
         // A previous application version may have edited a bookmark during a rollback.
         using var clear = Command(connection, transaction, $"""
             UPDATE member_forum_reputation AS f SET followed_handle = NULL, {ClearForumSnapshot}
@@ -71,10 +76,12 @@ public sealed partial class AccountStore
         using var query = Command(connection, null, """
             SELECT (SELECT COALESCE(SUM(points), 0) FROM reputation_awards WHERE member_id = m.id),
                    f.followed_handle, f.quality_points, f.red_stars, f.captured_at, f.failed_at, f.next_attempt_at,
-                   f.member_id IS NOT NULL, COALESCE(s.status, 'Member')
+                   f.member_id IS NOT NULL, COALESCE(s.status, 'Member'),
+                   COALESCE(f.authenticated_source = 1, FALSE), p.member_id IS NOT NULL
             FROM members AS m
             LEFT JOIN member_forum_reputation AS f ON f.member_id = m.id
             LEFT JOIN member_statuses AS s ON s.member_id = m.id
+            LEFT JOIN member_forum_public_privacy AS p ON p.member_id = m.id
             WHERE m.id = @id;
             """, ("@id", memberId));
         using var reader = query.ExecuteReader();
@@ -84,24 +91,45 @@ public sealed partial class AccountStore
         var local = reader.GetInt64(0);
         var hasFounderBadge = string.Equals(memberId, founderMemberId, StringComparison.Ordinal);
         var status = MemberStatusNames.Parse(reader.GetString(8));
+        var hidden = reader.GetBoolean(10);
         if (reader.IsDBNull(1))
-            return new(local, null, null, null, null, hasFounderBadge, reader.GetBoolean(7), status);
+            return new(local, null, null, null, null, hasFounderBadge, reader.GetBoolean(7), status, hidden);
         var handle = reader.GetString(1);
-        var snapshot = ReadForumSnapshot(reader, 2, handle);
+        var snapshot = ReadForumSnapshot(reader, 2, handle, reader.GetBoolean(9));
         var next = reader.GetInt64(6);
         return new(local, handle, snapshot,
             reader.IsDBNull(5) ? null : DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(5)),
             next == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(next), hasFounderBadge, HasFollowDecision: true,
-            Status: status);
+            Status: status, PublicForumReputationHidden: hidden);
     }
 
-    private static ForumReputationSnapshot? ReadForumSnapshot(DbDataReader reader, int firstColumn, string handle)
+    public bool SetPublicForumReputationVisibility(string memberId, bool visible)
+    {
+        using var connection = Open();
+        using var transaction = BeginWrite(connection);
+        using var member = Command(connection, transaction, "SELECT 1 FROM members WHERE id = @id;", ("@id", memberId));
+        if (member.ExecuteScalar() is null)
+            return false;
+
+        using var visibility = Command(connection, transaction, visible
+            ? "DELETE FROM member_forum_public_privacy WHERE member_id = @id;"
+            : """
+                INSERT INTO member_forum_public_privacy (member_id) VALUES (@id)
+                ON CONFLICT(member_id) DO NOTHING;
+                """, ("@id", memberId));
+        visibility.ExecuteNonQuery();
+        transaction.Commit();
+        return true;
+    }
+
+    private static ForumReputationSnapshot? ReadForumSnapshot(DbDataReader reader, int firstColumn, string handle,
+        bool authenticated)
     {
         if (reader.IsDBNull(firstColumn) || reader.IsDBNull(firstColumn + 1) || reader.IsDBNull(firstColumn + 2))
             return null;
 
         return new ForumReputationSnapshot(handle, reader.GetInt32(firstColumn), reader.GetInt32(firstColumn + 1),
-            DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(firstColumn + 2)));
+            DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(firstColumn + 2)), authenticated);
     }
 
     internal static int CompareForumHandles(string? first, string? second) =>
@@ -247,9 +275,10 @@ public sealed partial class AccountStore
 
         using var success = Command(connection, transaction, """
             UPDATE member_forum_reputation SET quality_points = @points, red_stars = @stars, captured_at = @now,
-                failed_at = NULL, next_attempt_at = @next, lease_token = NULL
+                authenticated_source = @authenticated, failed_at = NULL, next_attempt_at = @next, lease_token = NULL
             """ + guard, ("@id", lease.MemberId), ("@handle", lease.Handle), ("@token", lease.Token),
             ("@points", observed.QualityPoints), ("@stars", observed.RedStars),
+            ("@authenticated", observed.IsAuthenticated ? 1 : 0),
             ("@now", now), ("@next", RetryAt(completed, RefreshAfterSuccess)));
         success.ExecuteNonQuery();
         transaction.Commit();

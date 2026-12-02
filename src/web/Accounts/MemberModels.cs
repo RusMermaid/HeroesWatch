@@ -9,7 +9,8 @@ public enum NicknameResult
     Invalid,
     Taken,
     MemberNotFound,
-    InvalidCommunityHandle
+    InvalidCommunityHandle,
+    ReservedPublicAddress
 }
 
 public sealed record CommunityRosterEntry(string Email, string Handle);

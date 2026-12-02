@@ -6,9 +6,9 @@ Published files are stored under `/opt/heroeswatch/releases/`; `/opt/heroeswatch
 
 ## Member accounts
 
-For the optional PostgreSQL account backend, see the [member database provisioning, migration and recovery runbook](members/README.md). SQLite is the default.
+The Production website requires the PostgreSQL member provider, a protected connection file and the dedicated runtime role. The [member database runbook](members/README.md) covers provisioning, verified cutover and the explicit SQLite emergency rollback selector.
 
-The service keeps the member database at `/var/lib/heroeswatch/accounts/accounts.sqlite3` and ASP.NET Core data-protection keys in the sibling `keys/` directory. Both belong to the service's private systemd state and survive a change of release. The game database remains separate. Use SQLite's backup facility for the live database and protect backups of the keys and database.
+The normal PostgreSQL service stores member records in `heroeswatch_members`. The website's private state directory holds its Data Protection keys and short-lived handoffs. Retained SQLite sources and rollback exports belong in protected recovery storage. The runbook includes backup and integrity checks for each store.
 
 The unit reads the optional root-owned file `/etc/heroeswatch/accounts.env` (mode `0600`). Supply systemd environment assignments there, then restart `heroeswatch.service` to apply changes. Provider consoles can use `https://heroeswatch.net/privacy` for the public account privacy page.
 
@@ -18,19 +18,26 @@ The unit reads the optional root-owned file `/etc/heroeswatch/accounts.env` (mod
 | Yandex ID | `Authentication__Yandex__ClientId`, `Authentication__Yandex__ClientSecret` | Register the exact redirect URI `https://heroeswatch.net/signin-yandex` and grant the email permission `login:email`. |
 | Email code | `Accounts__Mail__Host`, `Accounts__Mail__Port`, `Accounts__Mail__FromAddress`, `Accounts__Mail__Username`, `Accounts__Mail__Password` | Use an authenticated SMTP relay with STARTTLS on port `587` and a sender address authorised by the relay. Email delivery also supports mailbox checks when linking a new provider identity. |
 
+Set optional `Accounts__Mail__DailyCodeLimit` to the number of sign-in and account-link codes the site can attempt per rolling day (10 to 5760). Use the mail allowance after reserving headroom for account security notices and any other traffic using the same relay. The site counts five-minute aggregate buckets without addresses. It reserves at least 25% of the daily limit for previously verified browsers and signed-in verification, including at least 10% reserved for signed-in verification alone. The oldest partial bucket counts in full. The setting starts tracking daily use when enabled. Earlier messages still count against the relay’s own allowance.
+
 ### Import an approved Heroes Community roster
 
 Use entries supplied or approved by Heroes Community moderators with each member's consent to automatic profile linking. The input is a UTF-8 JSON array such as `[{"email":"member@example.invalid","handle":"ExampleMember"}]`. Each row accepts exactly these two strings. The importer supports up to 4 MiB and 20,000 entries per run.
 
-Run the following from a root shell on the VPS, replacing the input path with the private approved file. Stdin gives the transient service the roster while letting the operator keep the file root-readable only. The service shares the website's dynamic user and state directory.
+Run the following from a root shell on the VPS. Set `member_migrator_connection_file` to the protected absolute path for the member migrator connection and replace the input path with the approved roster. The transient operator service uses its own OS identity and private runtime directory. It copies the systemd credential to mode `0600` and reads the roster from stdin.
 
 ```sh
-systemd-run --quiet --wait --pipe --collect \
-  --property=User=heroeswatch --property=DynamicUser=yes \
-  --property=StateDirectory=heroeswatch --property=StateDirectoryMode=0700 \
+systemd-run --quiet --wait --pipe --collect --expand-environment=no \
+  --property=User=heroeswatch-members-operator --property=DynamicUser=yes \
+  --property=RuntimeDirectory=heroeswatch-member-operator-%N --property=RuntimeDirectoryMode=0700 \
   --property=UMask=0077 --property=WorkingDirectory=/opt/heroeswatch/current \
-  --setenv=Accounts__DataDirectory=/var/lib/heroeswatch/accounts \
-  /usr/bin/dotnet HeroesWatch.Web.dll accounts import-community --input - \
+  --property=SupplementaryGroups=heroeswatch-members-db \
+  --property="LoadCredential=members-operator.connection:$member_migrator_connection_file" \
+  --setenv=Accounts__Provider=PostgreSQL \
+  /bin/sh -ec 'export Accounts__DataDirectory="$RUNTIME_DIRECTORY/state"
+               export Accounts__PostgreSqlConnectionFile="$RUNTIME_DIRECTORY/members-operator.connection"
+               /usr/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/members-operator.connection" "$Accounts__PostgreSqlConnectionFile"
+               exec /usr/bin/dotnet HeroesWatch.Web.dll accounts import-community --input -' \
   < /absolute/path/to/approved.json
 ```
 

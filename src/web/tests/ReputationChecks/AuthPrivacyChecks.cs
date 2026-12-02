@@ -138,7 +138,7 @@ internal static class AuthPrivacyChecks
             ["Accounts:Mail:Username"] = "fixture", ["Accounts:Mail:Password"] = "fixture"
         }).Build();
         var mail = new SignInMail(configuration, NullLogger<SignInMail>.Instance);
-        LoginModel Page(DefaultHttpContext context) => new(store, mail, new ExternalSignIn(configuration), session)
+        LoginModel Page(DefaultHttpContext context) => new(store, mail, new ExternalSignIn(configuration), session, new EmailRequester(protection, new FixtureEnvironment(), clock))
         {
             PageContext = new PageContext { HttpContext = context },
             Url = new UrlHelper(new ActionContext { HttpContext = context, RouteData = new() }),

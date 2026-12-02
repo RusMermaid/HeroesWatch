@@ -88,8 +88,53 @@ internal static partial class AccountChecks
         ExpectPublicPage(punctuation, printedName);
         Expect(punctuation.QuerySelector("h1")?.InnerHtml == "Harbour &amp; Cove/Scout" &&
             store.GetPublicProfileByHandle(printedName) is null, "A punctuated name is HTML-encoded and keeps a safe URL.");
+        CheckPublicAddressReservations(store, directory);
         using var missing = await outsider.GetAsync("/u/hero/unknown-fixture-hero");
         Expect(missing.StatusCode == HttpStatusCode.NotFound, "An unknown public hero is a real 404.");
+    }
+
+    private static void CheckPublicAddressReservations(AccountStore store, string directory)
+    {
+        var holder = AddMember(store, "alias-holder@example.test");
+        var entrant = AddMember(store, "alias-entrant@example.test");
+        var fallback = store.GetPublicProfileForMember(holder.Id)!.Handle;
+        string[] names = ["River Lark", "First Brook", "Stone Path", "Blue Heron", "Ash Grove"];
+        foreach (var name in names)
+        {
+            Expect(store.SetNickname(holder.Id, name) == NicknameResult.Saved &&
+                store.GetPublicProfileForMember(holder.Id)!.Handle == name.Replace(' ', '-'),
+                "The generated address does not consume any of the five custom address reservations.");
+        }
+
+        Expect(store.SetNickname(holder.Id, "Marsh Skylark") == NicknameResult.Saved &&
+            store.GetPublicProfileForMember(holder.Id) is { Handle: "Ash-Grove", DisplayName: "Marsh Skylark" } &&
+            store.GetPublicProfileByHandle("Marsh-Skylark") is null &&
+            store.GetPublicProfileByHandle(fallback)?.Handle == "Ash-Grove" &&
+            names.All(name => store.GetPublicProfileByHandle(name.Replace(' ', '-'))?.Handle == "Ash-Grove"),
+            "After five custom reservations a suitable nickname saves without creating a new address or breaking old URLs.");
+        Expect(store.SetNickname(holder.Id, "River Lark") == NicknameResult.Saved &&
+            store.GetPublicProfileForMember(holder.Id)?.Handle == "River-Lark",
+            "The holder can reuse an old public address at the cap.");
+        Expect(store.SetNickname(entrant.Id, "River-Lark") == NicknameResult.ReservedPublicAddress &&
+            store.SetNickname(entrant.Id, "First-Brook") == NicknameResult.ReservedPublicAddress &&
+            store.SetNickname(entrant.Id, "First－Brook") == NicknameResult.ReservedPublicAddress &&
+            store.FindMember(entrant.Id)?.Nickname is null,
+            "Active and retired addresses block both exact and compatibility spellings in a new display nickname.");
+        store.ImportCommunityRoster([new(entrant.Email, "Blue-Heron")]);
+        Expect(store.FindMember(entrant.Id) is { CommunityHandle: "Blue-Heron", Nickname: null },
+            "Roster import preserves a verified forum connection without borrowing an existing public address.");
+
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = Path.Combine(directory, "accounts.sqlite3"), ForeignKeys = true }.ToString());
+        db.Open();
+        using var reserve = db.CreateCommand();
+        reserve.CommandText = """
+            INSERT INTO member_public_handles(handle_key, handle, member_id) VALUES ('OLD-HERO', 'Old-Hero', NULL);
+            """;
+        reserve.ExecuteNonQuery();
+        Expect(store.SetNickname(entrant.Id, "Old Hero") == NicknameResult.ReservedPublicAddress &&
+            store.GetPublicProfileByHandle("Old-Hero") is null,
+            "A tombstoned address remains unavailable for new nicknames without exposing the deleted owner.");
     }
 
     private static async Task CheckSourceRowsAsync(AccountStore store, TestBrowser guest, TestBrowser founderBrowser,
@@ -98,8 +143,14 @@ internal static partial class AccountChecks
         const string djUrl = "/u/hero/Dj";
         store.AwardReputation([new("legacy-dj", dj.Email, 19, "Historic map review")]);
         ExpectPublicPage(await guest.PageAsync(djUrl), "Dj", "Dj", status: "Founder");
+        RecordReading(store, dj, "Dj", 4, 3, authenticated: false);
+        Expect(store.GetReputation(dj.Id).Forum is { QualityPoints: 4, RedStars: 3, IsAuthenticated: false },
+            "A cached historical reading remains intact in the member's private settings.");
+        ExpectPublicPage(await guest.PageAsync(djUrl), "Dj", "Dj", status: "Founder");
+        clock.Advance(TimeSpan.FromDays(1));
         RecordReading(store, dj, "Dj", 4, 3);
         ExpectPublicPage(await guest.PageAsync(djUrl), "Dj", "Dj", 4, 3, status: "Founder");
+        djBrowser = await djBrowser.ReauthenticateAsync();
         ExpectPublicPage(await djBrowser.PageAsync(djUrl), "Dj", "Dj", 4, 3, status: "Founder", isOwner: true);
 
         clock.Advance(TimeSpan.FromDays(1));
@@ -124,6 +175,7 @@ internal static partial class AccountChecks
         store.ImportCommunityRoster([new(founder.Email, founderHandle)]);
         RecordReading(store, founder, founderHandle, -3, 1);
         ExpectPublicPage(await guest.PageAsync("/u/hero/RusMermaid"), "RusMermaid", founderHandle, -3, 1, status: "Founder", founderBadge: true);
+        founderBrowser = await founderBrowser.ReauthenticateAsync();
         ExpectPublicPage(await founderBrowser.PageAsync("/u/hero/RusMermaid"), "RusMermaid",
             founderHandle, -3, 1, status: "Founder", founderBadge: true, isOwner: true);
         clock.Advance(TimeSpan.FromDays(1));
@@ -155,11 +207,12 @@ internal static partial class AccountChecks
         transaction.Commit();
     }
 
-    private static void RecordReading(AccountStore store, Member member, string handle, int points, int stars)
+    private static void RecordReading(AccountStore store, Member member, string handle, int points, int stars,
+        bool authenticated = true)
     {
         Expect(store.SetReputationFollow(member.Id, handle), "Fixture source must be eligible.");
         var lease = store.TryBeginReputationRefresh(member.Id) ?? throw new InvalidOperationException("Fixture source must be due.");
-        store.FinishReputationRefresh(lease, new(handle, points, stars));
+        store.FinishReputationRefresh(lease, new(handle, points, stars, IsAuthenticated: authenticated));
     }
 
     private static void ExpectPublicPage(IDocument page, string name, string? verifiedHandle = null,
@@ -179,7 +232,7 @@ internal static partial class AccountChecks
         }
         else
         {
-            var destination = "http://heroescommunity.com/member.php3?action=viewprofile&UserName=" + Uri.EscapeDataString(verifiedHandle);
+            var destination = "https://heroescommunity.com/member.php3?action=viewprofile&UserName=" + Uri.EscapeDataString(verifiedHandle);
             Expect(forumLinks.Length == 1 && forumLinks[0].GetAttribute("href") == destination &&
                 forumLinks[0].Closest("details, [hidden]") is null,
                 $"Heroes Community opens the verified member URL for {verifiedHandle} directly.");
