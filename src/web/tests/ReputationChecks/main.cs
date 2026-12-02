@@ -1,4 +1,5 @@
 using HeroesWatch.Web.Accounts;
+using Microsoft.Data.Sqlite;
 
 namespace HeroesWatch.ReputationChecks;
 
@@ -6,6 +7,10 @@ internal static class Program
 {
     public static async Task Main(string[] args)
     {
+        CheckSqliteVersion();
+        if (args is ["--sqlite-version"])
+            return;
+
         var root = Directory.CreateTempSubdirectory("heroeswatch-reputation-checks-");
         try
         {
@@ -20,6 +25,18 @@ internal static class Program
             root.Delete(recursive: true);
         }
         Console.WriteLine("Verified public reputation parsing, private account forms, durable awards and refreshes.");
+    }
+
+    private static void CheckSqliteVersion()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT sqlite_version()";
+        var loaded = command.ExecuteScalar() as string;
+        Expect(Version.TryParse(loaded, out var version) && version >= new Version(3, 54, 0),
+            $"SQLite must include the 3.54.0 security fixes. Loaded version: {loaded}.");
+        Console.WriteLine($"Verified native SQLite {loaded}.");
     }
 
     internal static void Expect(bool condition, string description)

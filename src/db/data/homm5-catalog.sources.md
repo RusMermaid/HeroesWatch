@@ -94,6 +94,7 @@ has its corresponding shared-primary-key detail row.
   and map structures. This is a reference roster, not an exhaustive extraction
   of all custom named hero instances in shipped map scripts.
 
-The two `research-homm45*.py` scripts reproduce the fragments. The PDF is
-cached outside the repository. Its licensed prose and artwork are not copied
-into the database; only factual catalog names and numerical attributes are used.
+Follow the [Heroes IV/V reproduction steps](homm4-catalog.sources.md#reproduction)
+and pass the private directory from the extractor to the build command. The
+PDF stays outside the repository. Its licensed prose and artwork are excluded
+from the fragments.

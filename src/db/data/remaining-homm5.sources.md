@@ -126,9 +126,11 @@ game prose are not included in the repository.
 
 ## Reproduction
 
-Run `research-homm45.py` to cache the source PDF, then
-`research-remaining-homm5.py` with Python and pypdf. The latter creates its
-temporary extraction cache when needed and writes only
-`data/research/remaining-homm5.json`. It excludes keys already present in
-the cumulative catalog. The top-level integration task merges the fragment
-and handles database application and delivery.
+From `src/db/tools`, run `python -B research-homm45.py` with pypdf available.
+Copy the private work directory from `cache` in its JSON summary and run
+`python -B research-remaining-homm5.py --cache "<directory>"`. This checks the
+recorded manual hash again, derives the page text and positions from that PDF,
+and writes only `data/research/remaining-homm5.json`. It excludes keys already
+present in the cumulative catalog. Remove the work directory after the
+research commands have finished. The top-level integration task merges the
+fragment and handles database application and delivery.

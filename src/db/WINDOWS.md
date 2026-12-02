@@ -38,32 +38,39 @@ Expected result: DBeaver displays 176 tables under the `heroes_watch` schema.
 
 ## Option B: restore the backup
 
-1. Create an empty database named `HeroesWatch`.
-2. In DBeaver, right-click the database and choose `Tools → Restore`.
-3. Select `HeroesWatch.backup` and PostgreSQL custom format.
-4. Keep owner/privilege restoration disabled if the Windows username differs
-   from the Mac username.
-5. Run the restore and refresh `Schemas → heroes_watch → Tables`.
-6. Execute `postgres/migrations/0002_relationship_integrity.sql` once.
-7. Execute `postgres/migrations/0003_nullable_identity_and_campaign_scope.sql`
-   once. A null
-   campaign-hero starting scenario remains allowed; when present, it must
-   belong to that campaign.
-8. Execute `postgres/migrations/0004_creature_tier_terminology.sql`, then
+1. Create an empty database named `HeroesWatch` owned by the local catalog role.
+2. In PowerShell, change to the directory containing `HeroesWatch.backup`. Use
+   PostgreSQL's `pg_restore` (add the PostgreSQL `bin` directory to `PATH` or
+   use the executable's full path) and replace `catalog_owner` with the database
+   owner's username. Enter the password when prompted.
+
+   ```powershell
+   pg_restore --host=localhost --port=5432 --username=catalog_owner --dbname=HeroesWatch --no-owner --no-privileges --single-transaction "HeroesWatch.backup"
+   ```
+
+3. Continue only after `pg_restore` exits successfully. Each object belongs
+   to the restoring role and archive grants are skipped. Any restore error
+   rolls back the archive restore as a whole.
+4. In DBeaver, refresh `Schemas → heroes_watch → Tables` and continue with the
+   migration scripts below. Each script manages its own transaction.
+5. Execute `postgres/migrations/0002_relationship_integrity.sql` once.
+6. Execute `postgres/migrations/0003_nullable_identity_and_campaign_scope.sql`
+   once. A campaign hero may omit a starting scenario. A specified scenario
+   must belong to that campaign.
+7. Execute `postgres/migrations/0004_creature_tier_terminology.sql`, then
    `postgres/migrations/0005_creature_numeric_speed.sql`, once each.
-9. Execute `postgres/migrations/0006_catalog_guards.sql` once. It validates
+8. Execute `postgres/migrations/0006_catalog_guards.sql` once. It validates
    existing rows and rolls back on invalid costs, links or cycles.
-10. Execute `postgres/migrations/0007_source_detail_profiles.sql` once for
+9. Execute `postgres/migrations/0007_source_detail_profiles.sql` once for
     exceptional creature profiles and nullable source-unknown flags.
-11. Execute `postgres/migrations/0008_fractional_magic_defense.sql` once.
+10. Execute `postgres/migrations/0008_fractional_magic_defense.sql` once.
     On the 45,560-row catalog, run `data/h67-profile-enrichment.sql` before the
     current research import; see the October 14 follow-up resolution record.
-12. Before importing into an existing catalog, execute
+11. Before importing into an existing catalog, execute
    `data/creature-tier-corrections.sql`; then use the current full catalog.
 
-The backup was created with `--schema-only --no-owner --no-privileges`, so it
-is operating-system and username independent. It was restored into a third
-clean PostgreSQL 18.6 database and passed the same verification checks as the
+The backup is a PostgreSQL schema-only custom archive. A previous restore into
+an empty PostgreSQL 18.6 database passed the same verification checks as the
 plain SQL file.
 
 ## Verification
