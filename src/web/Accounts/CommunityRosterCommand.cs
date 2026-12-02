@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Data.Sqlite;
+using System.Data.Common;
 
 namespace HeroesWatch.Web.Accounts;
 
@@ -85,7 +85,7 @@ public static class CommunityRosterCommand
                 ? "The award batch contains an invalid entry, an unknown member or a conflicting event."
                 : "The roster contains an invalid, repeated or conflicting entry.");
         }
-        catch (SqliteException)
+        catch (DbException)
         {
             return Fail("Unable to save the import in the account store.");
         }

@@ -1,0 +1,301 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using AngleSharp.Dom;
+using AngleSharp.Html.Parser;
+using HeroesWatch.Web.Accounts;
+using HeroesWatch.Web.Pages;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OAuth;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Options;
+using static HeroesWatch.MemberPostgresChecks.Program;
+
+namespace HeroesWatch.MemberPostgresChecks;
+
+internal static class GoogleSignInChecks
+{
+    private const string QueueSubject = "synthetic-google-subject-queue";
+    private const string QueueEmail = "fixture-background@example.test";
+    private const string HiddenSource = "Never Public Forum Fixture";
+
+    internal static async Task RunAsync(AccountStore store, string directory, FixtureState state)
+    {
+        var queueMember = SignIn(store, QueueSubject, QueueEmail);
+        store.SetNickname(queueMember.Id, "QuietSage");
+        store.SaveCommunityProfile(queueMember.Id, HiddenSource);
+
+        using var provider = new GoogleFixture();
+        using var googleChannel = new HttpClient(provider);
+        using var forum = new ForumFixture();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            ApplicationName = typeof(AccountModel).Assembly.GetName().Name,
+            ContentRootPath = directory,
+            EnvironmentName = "Development"
+        });
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Authentication:Google:ClientId"] = "fixture-client",
+            ["Authentication:Google:ClientSecret"] = "fixture-credential"
+        });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddDataProtection().SetApplicationName("HeroesWatch.GoogleRehearsal")
+            .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(directory, "fixture-google-keys")));
+        builder.Services.AddSingleton(store);
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(new CommunityReputationReader(forum, TimeProvider.System));
+        builder.Services.AddSingleton<CommunityReputationRefreshQueue>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<CommunityReputationRefreshQueue>());
+        builder.Services.AddSingleton<MemberSession>();
+        builder.Services.AddSingleton<SignInMail>();
+        builder.Services.AddSingleton<ExternalSignIn>();
+        builder.Services.AddRazorPages();
+        builder.Services.AddAuthorization();
+        builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+            .AddCookie(options => options.LoginPath = "/login")
+            .AddHeroesWatchExternalSignIn(builder.Configuration);
+        builder.Services.PostConfigure<OAuthOptions>("Google", options => options.Backchannel = googleChannel);
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapRazorPages();
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.BaseAddress = new Uri("https://heroeswatch.example.test");
+        var cookieOptions = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>();
+        Session OpenBrowser() => new(client, cookieOptions);
+        var anonymous = OpenBrowser();
+        var firstGuest = await anonymous.PageAsync($"/u/hero/{FirstNickname}");
+        VerifyPublic(firstGuest, FirstNickname, "-2 QP", 4, founderBadge: true, owner: false);
+        VerifyPublic(await anonymous.PageAsync($"/u/hero/{SecondNickname}"), SecondNickname, "4 QP", 3, false, false);
+        Check((await anonymous.SendAsync("/account")).Status == HttpStatusCode.Redirect,
+            "Anonymous requests cannot open Account settings.");
+        Check(forum.Calls == 0, "Public profile reads do not queue external requests.");
+
+        var first = OpenBrowser();
+        await CompleteGoogleAsync(first, provider, FirstSubject, "changed-mail@example.test", verified: true,
+            entry: "/login", handler: "Provider", expectedLocation: "/account");
+        var ticket = first.ReadTicket(CookieAuthenticationDefaults.AuthenticationScheme);
+        Check(ticket is not null && ticket.Principal.FindFirstValue(ClaimTypes.NameIdentifier) == state.FirstId &&
+              ticket.Principal.FindFirst(ClaimTypes.Email) is null &&
+              !ticket.Principal.Claims.Any(claim => claim.Value == FirstEmail || claim.Value == FirstSubject),
+            "The member cookie carries the local ID and no private email or provider subject.");
+        var firstSettings = await first.PageAsync("/account");
+        Check(firstSettings.QuerySelector($"#main-content a[href='/u/hero/{FirstNickname}']") is not null &&
+              !firstSettings.DocumentElement!.OuterHtml.Contains(FirstEmail, StringComparison.Ordinal) &&
+              !firstSettings.DocumentElement!.OuterHtml.Contains("changed-mail@example.test", StringComparison.Ordinal),
+              "A migrated provider binding signs in using the stable subject even after the claimed email changes.");
+        VerifyPublic(await first.PageAsync($"/u/hero/{FirstNickname}"), FirstNickname, "-2 QP", 4, true, true);
+        VerifyPublic(await first.PageAsync($"/u/hero/{SecondNickname}"), SecondNickname, "4 QP", 3, false, false);
+        Check(store.SignInExternal("Google", SecondSubject, SecondEmail, emailIsTrusted: true,
+            currentMemberId: state.FirstId) is { Status: ExternalLoginStatus.Conflict, Member: null },
+            "A link attempt cannot overwrite another account's Google subject binding.");
+        Check(store.FindMember(state.SecondId)?.Email == SecondEmail,
+            "A signed-in account cannot take another member's existing Google binding.");
+
+        // A verified Workspace claim naming an existing mailbox still requires mailbox proof.
+        var unrecognized = OpenBrowser();
+        await CompleteGoogleAsync(unrecognized, provider, "synthetic-other-subject", FirstEmail, verified: true,
+            entry: "/login", handler: "Provider", expectedLocation: "/login");
+        Check((await unrecognized.SendAsync("/account")).Status == HttpStatusCode.Redirect,
+            "A previously unknown Google subject cannot sign into an existing account using the email claim alone.");
+        var unverified = OpenBrowser();
+        await CompleteGoogleAsync(unverified, provider, "synthetic-unverified-subject", "unverified@example.test",
+            verified: false, entry: "/login", handler: "Provider", expectedLocation: "/login");
+        Check((await unverified.SendAsync("/account")).Status == HttpStatusCode.Redirect,
+            "An unverified Google claim cannot create a signed-in member.");
+        var fresh = OpenBrowser();
+        await CompleteGoogleAsync(fresh, provider, "synthetic-fresh-google-subject", "fresh-google@example.test",
+            verified: true, entry: "/login", handler: "Provider", expectedLocation: "/account");
+        var joined = store.SignInExternal("Google", "synthetic-fresh-google-subject", null, emailIsTrusted: false);
+        Check(joined is { Status: ExternalLoginStatus.SignedIn, Member.Email: "fresh-google@example.test" } &&
+              (await fresh.PageAsync("/account")).QuerySelector("#main-content a[href^='/u/hero/']") is not null,
+            "A new authoritative Google subject can join the member database.");
+
+        var background = OpenBrowser();
+        await CompleteGoogleAsync(background, provider, QueueSubject, QueueEmail, verified: true, entry: "/login",
+            handler: "Provider", expectedLocation: "/account");
+        try
+        {
+            var waiting = background.PageAsync("/account");
+            await forum.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await waiting.WaitAsync(TimeSpan.FromSeconds(3));
+            var ordinary = await anonymous.PageAsync("/u/hero/QuietSage");
+            Check(ordinary.QuerySelector("#forum-reputation")?.TextContent.Contains("Not linked", StringComparison.Ordinal) == true &&
+                  !ordinary.DocumentElement!.OuterHtml.Contains(HiddenSource, StringComparison.Ordinal) && forum.Calls == 1,
+                "The private forum lookup is independent of the guest profile and does not block Account settings.");
+        }
+        finally
+        {
+            forum.Reply.TrySetResult();
+        }
+        var queue = app.Services.GetRequiredService<CommunityReputationRefreshQueue>();
+        await queue.WaitForPendingAsync(queueMember.Id).WaitAsync(TimeSpan.FromSeconds(10));
+        Check(store.GetReputation(queueMember.Id).Forum is { Handle: HiddenSource, QualityPoints: 42, RedStars: 2 } &&
+              store.GetPublicProfileForMember(queueMember.Id)?.ForumReading is null,
+              "The background worker writes a private PostgreSQL snapshot without publishing it.");
+        await app.StopAsync();
+    }
+
+    private static void VerifyPublic(IDocument page, string name, string points, int stars, bool founderBadge, bool owner)
+    {
+        var main = page.QuerySelector("#main-content")!;
+        var html = page.DocumentElement!.OuterHtml;
+        Check(main.QuerySelector("h1")?.TextContent.Trim() == name &&
+            main.QuerySelector("#forum-reputation .forum-reputation-points")?.TextContent.Trim() == points &&
+            main.QuerySelectorAll("#forum-reputation .reputation-star").Length == stars &&
+            main.QuerySelector("#news-reputation .news-reputation-value")?.TextContent.Trim() == "0" &&
+            main.QuerySelector("#member-status")?.TextContent.Trim() == "Founder" &&
+            main.QuerySelectorAll("#founder-badge .reputation-star").Length == (founderBadge ? 5 : 0) &&
+            main.QuerySelectorAll("a[href='/account']").Length == (owner ? 1 : 0),
+            "The two migrated founders still show independent reputation and only the designated numeric badge.");
+        Check(!html.Contains(FirstEmail, StringComparison.Ordinal) && !html.Contains(SecondEmail, StringComparison.Ordinal) &&
+            !html.Contains(FirstSubject, StringComparison.Ordinal) && !html.Contains(SecondSubject, StringComparison.Ordinal) &&
+            !html.Contains(PrivateForum, StringComparison.Ordinal) && main.QuerySelector("form,input,button") is null,
+            "A public profile discloses no private email, provider subject, shortcut or settings control.");
+    }
+
+    private static async Task CompleteGoogleAsync(Session browser, GoogleFixture provider, string subject, string email,
+        bool verified, string entry, string handler, string expectedLocation)
+    {
+        provider.Identity = new { sub = subject, email, email_verified = verified, hd = "example.test" };
+        var page = await browser.PageAsync(entry);
+        var form = page.QuerySelectorAll("#main-content form").FirstOrDefault(candidate =>
+            candidate.GetAttribute("action")?.Contains($"handler={handler}", StringComparison.Ordinal) == true)
+            ?? throw new InvalidOperationException("The synthetic Google sign-in form is not present.");
+        var token = form.QuerySelector("input[name='__RequestVerificationToken']")!.GetAttribute("value")!;
+        var challenge = await browser.SendAsync(form.GetAttribute("action")!,
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["provider"] = "Google",
+                ["__RequestVerificationToken"] = token
+            }));
+        Check(challenge.Status == HttpStatusCode.Redirect && challenge.Location?.Host == "accounts.google.com",
+            "The real Google entry point creates a protected provider challenge.");
+        var parameters = QueryHelpers.ParseQuery(challenge.Location!.Query);
+        Check(parameters.ContainsKey("code_challenge") && parameters.ContainsKey("state"),
+            "The real OAuth challenge uses correlation and PKCE.");
+        var callback = await browser.SendAsync(QueryHelpers.AddQueryString("/signin-google", new Dictionary<string, string?>
+        {
+            ["code"] = "fixture-authorization-code",
+            ["state"] = parameters["state"].ToString()
+        }));
+        Check(callback.Status == HttpStatusCode.Redirect &&
+              callback.Location?.OriginalString == "/login?handler=ExternalComplete",
+              "The synthetic code passes through the actual Google callback.");
+        var externalTicket = browser.ReadTicket(ExternalSignIn.CookieScheme);
+        Check(externalTicket is not null &&
+              externalTicket.Principal.Claims.Select(claim => claim.Type).SequenceEqual([ExternalSignIn.HandoffClaim]) &&
+              !externalTicket.Properties.GetTokens().Any(),
+            "The browser challenge carries an opaque handoff instead of Google claims or tokens.");
+        var completion = await browser.SendAsync(callback.Location!.OriginalString);
+        Check(completion.Status == HttpStatusCode.Redirect && completion.Location?.OriginalString == expectedLocation,
+            "The actual callback resolves the expected member or email-proof outcome.");
+        if (expectedLocation == "/login")
+        {
+            var proof = await browser.PageAsync("/login");
+            var html = proof.DocumentElement!.OuterHtml;
+            Check(!html.Contains(email, StringComparison.Ordinal) && !html.Contains(subject, StringComparison.Ordinal),
+                "The provider email and subject stay out of the mailbox-proof page.");
+        }
+    }
+
+    private sealed class Session(HttpClient client, IOptionsMonitor<CookieAuthenticationOptions> cookieOptions)
+    {
+        private readonly CookieContainer cookies = new();
+
+        internal AuthenticationTicket? ReadTicket(string scheme)
+        {
+            var options = cookieOptions.Get(scheme);
+            var value = cookies.GetCookies(client.BaseAddress!)[options.Cookie.Name!]?.Value;
+            return value is null ? null : options.TicketDataFormat.Unprotect(value);
+        }
+
+        internal async Task<(HttpStatusCode Status, Uri? Location, string Content)> SendAsync(string path,
+            HttpContent? content = null)
+        {
+            var url = new Uri(client.BaseAddress!, path);
+            using var request = new HttpRequestMessage(content is null ? HttpMethod.Get : HttpMethod.Post, url)
+            {
+                Content = content
+            };
+            var header = cookies.GetCookieHeader(url);
+            if (header.Length != 0)
+                request.Headers.Add("Cookie", header);
+            using var response = await client.SendAsync(request);
+            if (response.Headers.TryGetValues("Set-Cookie", out var updates))
+                foreach (var update in updates)
+                    cookies.SetCookies(url, update);
+            return (response.StatusCode, response.Headers.Location, await response.Content.ReadAsStringAsync());
+        }
+
+        internal async Task<IDocument> PageAsync(string path)
+        {
+            var response = await SendAsync(path);
+            Check(response.Status == HttpStatusCode.OK, "Synthetic test route returned HTML.");
+            return await new HtmlParser().ParseDocumentAsync(response.Content);
+        }
+    }
+
+    private sealed class GoogleFixture : HttpMessageHandler
+    {
+        internal object? Identity { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var address = request.RequestUri?.AbsoluteUri;
+            if (address == "https://oauth2.googleapis.com/token" && request.Method == HttpMethod.Post)
+            {
+                var form = await request.Content!.ReadAsStringAsync(cancellationToken);
+                Check(form.Contains("code=fixture-authorization-code", StringComparison.Ordinal) &&
+                      form.Contains("code_verifier=", StringComparison.Ordinal),
+                      "The fixture sees the authorization code and PKCE verifier.");
+                return new(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new { access_token = "ephemeral-fixture-token", token_type = "Bearer" })
+                };
+            }
+            Check(address == "https://openidconnect.googleapis.com/v1/userinfo" &&
+                  request.Method == HttpMethod.Get && request.Headers.Authorization?.Parameter == "ephemeral-fixture-token",
+                "Only the expected Google profile operation uses the ephemeral token.");
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(Identity) };
+        }
+    }
+
+    private sealed class ForumFixture : HttpMessageHandler
+    {
+        private int calls;
+        internal int Calls => Volatile.Read(ref calls);
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            var query = QueryHelpers.ParseQuery(uri.Query);
+            Check(uri.Host == "heroescommunity.com" && query["UserName"] == HiddenSource &&
+                  query.Count == 2 && !request.Headers.Contains("Cookie"),
+                "Only the selected public forum handle is sent by the private refresh.");
+            Interlocked.Increment(ref calls);
+            Started.TrySetResult();
+            await Reply.Task.WaitAsync(cancellationToken);
+            return new(HttpStatusCode.OK)
+            {
+                Content = new StringContent($"""
+                    <!doctype html><title>Heroes Community - Member Profile</title>
+                    <table><tr><td><b>HC UserName:</b></td><td><b>{HiddenSource}</b></td></tr>
+                    <tr><td><b>Quality Count:</b> (<a href="faq.php3#red">FAQ</a>)</td>
+                    <td>42 <img src="images/rta.gif"><img src="images/rta.gif"></td></tr></table>
+                    """, System.Text.Encoding.UTF8, "text/html")
+            };
+        }
+    }
+}

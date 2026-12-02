@@ -16,7 +16,7 @@
         var heroHandle = accountLink && member?.Nickname is not null ? member.PublicHandle : null;
         var targetPage = !accountLink ? destination.Page : heroHandle is not null ? "/HeroProfile" : "/Account";
         var nickname = accountLink ? member?.Nickname : null;
-        var label = accountLink ? nickname ?? "Choose nickname" : destination.Title;
+        var label = accountLink ? LocalNickname.FromForumHandle(nickname)?.Display ?? (nickname is null ? "Choose nickname" : "My profile") : destination.Title;
         var slug = targetPage == "/Utility" ? destination.Slug : null;
         var isCurrent = currentPage == targetPage && (slug is null || destination.MatchesUtility(currentUtility))
             && (heroHandle is null || string.Equals(currentHandle, heroHandle, StringComparison.Ordinal));

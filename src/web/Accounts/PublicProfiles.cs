@@ -1,7 +1,7 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Data.Sqlite;
 
 namespace HeroesWatch.Web.Accounts;
 
@@ -16,16 +16,15 @@ public sealed partial class AccountStore
 {
     private const string PublicProfileColumns = """
         SELECT p.canonical_handle, COALESCE(p.display_name, 'Hero ' || UPPER(SUBSTR(p.fallback_handle, 6))),
-            COALESCE(p.member_id = $founder, 0), COALESCE(s.status, 'Member'),
-            r.handle, f.quality_points, f.red_stars, f.captured_at
+            COALESCE(p.member_id = @founder, FALSE), COALESCE(s.status, 'Member'),
+            r.handle, f.followed_handle, f.quality_points, f.red_stars, f.captured_at
         FROM member_public_profiles AS p
         LEFT JOIN member_statuses AS s ON s.member_id = p.member_id
         LEFT JOIN community_roster AS r ON r.claimed_member_id = p.member_id
-        LEFT JOIN member_forum_reputation AS f ON f.member_id = p.member_id
-            AND r.handle = f.followed_handle COLLATE hw_forum_handle
+        LEFT JOIN member_forum_reputation AS f ON f.member_id = p.member_id AND r.handle IS NOT NULL
         """;
 
-    private static void MigratePublicProfiles(SqliteConnection connection, SqliteTransaction transaction)
+    private static void MigratePublicProfiles(DbConnection connection, DbTransaction transaction)
     {
         using var schema = Command(connection, transaction, """
             CREATE TABLE member_public_profiles (
@@ -47,7 +46,7 @@ public sealed partial class AccountStore
         version.ExecuteNonQuery();
     }
 
-    private void RepairMissingPublicProfiles(SqliteConnection connection, SqliteTransaction transaction)
+    private void RepairMissingPublicProfiles(DbConnection connection, DbTransaction transaction)
     {
         // Each physical member can own at most one public profile, so matching counts require no backfill.
         using var needsBackfill = Command(connection, transaction, """
@@ -60,9 +59,9 @@ public sealed partial class AccountStore
         // Only the configured founder's existing nickname is public on upgrade.
         using var members = Command(connection, transaction, """
             SELECT m.id, n.nickname FROM members AS m
-            LEFT JOIN member_nicknames AS n ON n.member_id = m.id AND n.member_id = $founder
+            LEFT JOIN member_nicknames AS n ON n.member_id = m.id AND n.member_id = @founder
             WHERE NOT EXISTS (SELECT 1 FROM member_public_profiles WHERE member_id = m.id);
-            """, ("$founder", founderMemberId));
+            """, ("@founder", founderMemberId));
         var existing = new List<(string Id, string? Nickname)>();
         using (var reader = members.ExecuteReader())
         {
@@ -80,11 +79,11 @@ public sealed partial class AccountStore
 
     private PublicHeroProfile? ReadPublicProfile(string key, bool byMember)
     {
-        var lookup = byMember ? " WHERE p.member_id = $key;" :
-            " JOIN member_public_handles AS h ON h.member_id = p.member_id WHERE h.handle_key = $key;";
+        var lookup = byMember ? " WHERE p.member_id = @key;" :
+            " JOIN member_public_handles AS h ON h.member_id = p.member_id WHERE h.handle_key = @key;";
         using var connection = Open();
         using var query = Command(connection, null, PublicProfileColumns + lookup,
-            ("$key", key), ("$founder", founderMemberId));
+            ("@key", key), ("@founder", founderMemberId));
         using var reader = query.ExecuteReader();
         if (!reader.Read())
             return null;
@@ -95,12 +94,15 @@ public sealed partial class AccountStore
         if (!CanImportForumReputation(verifiedHandle))
             verifiedHandle = null;
 
-        var forumReading = verifiedHandle is null ? null : ReadForumSnapshot(reader, 5, verifiedHandle);
+        // Match using the same NFC/ordinal rules on both database engines before projecting a reading.
+        var followedHandle = reader.IsDBNull(5) ? null : reader.GetString(5);
+        var forumReading = verifiedHandle is not null && CompareForumHandles(verifiedHandle, followedHandle) == 0
+            ? ReadForumSnapshot(reader, 6, verifiedHandle) : null;
         return new PublicHeroProfile(reader.GetString(0), reader.GetString(1), verifiedHandle, forumReading,
             status, hasFounderBadge);
     }
 
-    private static void CreatePublicProfile(SqliteConnection connection, SqliteTransaction transaction,
+    private static void CreatePublicProfile(DbConnection connection, DbTransaction transaction,
         string memberId, string? nickname)
     {
         string fallback;
@@ -112,14 +114,14 @@ public sealed partial class AccountStore
 
         using var profile = Command(connection, transaction, """
             INSERT INTO member_public_profiles (member_id, fallback_handle, canonical_handle)
-            VALUES ($id, $fallback, $fallback);
-            """, ("$id", memberId), ("$fallback", fallback));
+            VALUES (@id, @fallback, @fallback);
+            """, ("@id", memberId), ("@fallback", fallback));
         profile.ExecuteNonQuery();
         if (nickname is not null)
             PublishNickname(connection, transaction, memberId, nickname);
     }
 
-    private static void PublishNickname(SqliteConnection connection, SqliteTransaction transaction,
+    private static void PublishNickname(DbConnection connection, DbTransaction transaction,
         string memberId, string nickname)
     {
         var name = LocalNickname.FromForumHandle(nickname);
@@ -130,27 +132,27 @@ public sealed partial class AccountStore
 
         using var profile = Command(connection, transaction, """
             UPDATE member_public_profiles SET
-                canonical_handle = COALESCE($handle, fallback_handle),
-                display_name = $name
-            WHERE member_id = $id;
-            """, ("$id", memberId), ("$handle", canonical), ("$name", name?.Display));
+                canonical_handle = COALESCE(@handle, fallback_handle),
+                display_name = @name
+            WHERE member_id = @id;
+            """, ("@id", memberId), ("@handle", canonical), ("@name", name?.Display));
         profile.ExecuteNonQuery();
     }
 
-    private static string? ReservePublicHandle(SqliteConnection connection, SqliteTransaction transaction,
+    private static string? ReservePublicHandle(DbConnection connection, DbTransaction transaction,
         string memberId, string handle, string key)
     {
         using var reserve = Command(connection, transaction, """
-            INSERT INTO member_public_handles (handle_key, handle, member_id) VALUES ($key, $handle, $id)
+            INSERT INTO member_public_handles (handle_key, handle, member_id) VALUES (@key, @handle, @id)
             ON CONFLICT(handle_key) DO NOTHING;
-            """, ("$key", key), ("$handle", handle), ("$id", memberId));
+            """, ("@key", key), ("@handle", handle), ("@id", memberId));
         if (reserve.ExecuteNonQuery() != 0)
             return handle;
 
         // Reusing a previous nickname is safe for the same member and retains its original URL spelling.
         using var existing = Command(connection, transaction, """
-            SELECT handle FROM member_public_handles WHERE handle_key = $key AND member_id = $id;
-            """, ("$key", key), ("$id", memberId));
+            SELECT handle FROM member_public_handles WHERE handle_key = @key AND member_id = @id;
+            """, ("@key", key), ("@id", memberId));
         return existing.ExecuteScalar() as string;
     }
 

@@ -6,8 +6,8 @@
     ViewData["Title"] = "Account settings";
     var providers = new[] { (Name: "Google", Enabled: Model.GoogleEnabled), (Name: "Yandex", Enabled: Model.YandexEnabled) };
     var followed = Model.Reputation.FollowedHandle;
-    var reading = followed is null ? null : Model.Reputation.Forum;
-    var source = reading?.Handle ?? followed;
+    var reading = AccountStore.CanImportForumReputation(followed) ? Model.Reputation.Forum : null;
+    var source = AccountStore.CanImportForumReputation(followed) ? reading?.Handle ?? followed : null;
     var alternatives = Model.ReputationSources
         .Where(handle => AccountStore.CompareForumHandles(handle, followed) != 0).ToArray();
 }
@@ -38,7 +38,7 @@
             {
                 <div>
                     <dt>Nickname</dt>
-                    <dd class="account-address" dir="auto">@Model.CurrentNickname</dd>
+                    <dd class="account-address" dir="auto">@(Model.DisplayNickname ?? "Saved privately")</dd>
                 </div>
             }
             <div>
@@ -52,8 +52,8 @@
                 </dd>
             </div>
             <div>
-                <dt>Verified email</dt>
-                <dd class="account-address" dir="ltr">@Model.Email</dd>
+                <dt>Email sign-in</dt>
+                <dd>Verified</dd>
             </div>
         </dl>
         <details class="account-nickname-edit" open="@(Model.CurrentNickname is null || Model.NicknameError is not null)">
@@ -80,15 +80,15 @@
                            aria-describedby="@(Model.NicknameError is null ? "nickname-hint" : "nickname-hint nickname-error")">
                     @if (Model.ShowNicknameFollow)
                     {
-                        @if (Model.SavedCommunityHandle is { } savedSource)
+                        @if (Model.NicknameReputationSource is { } savedSource && AccountStore.CanImportForumReputation(savedSource))
                         {
                             <input type="hidden" name="NicknameForumSource" value="@savedSource">
                         }
                         <label class="account-reputation-opt">
                             <input asp-for="FollowNicknameReputation" type="checkbox">
-                            @if (Model.SavedCommunityHandle is { } bookmarked)
+                            @if (Model.NicknameReputationSource is { } bookmarked && AccountStore.CanImportForumReputation(bookmarked))
                             {
-                                <span>Import public reputation from my saved Heroes Community profile, <strong>@bookmarked</strong>.</span>
+                                <span>Import public reputation from my Heroes Community profile, <strong>@bookmarked</strong>.</span>
                             }
                             else
                             {
@@ -227,19 +227,27 @@
             <h2 id="community-heading"><partial name="_CommunityBrand" /></h2>
             @if (Model.CommunityHandle is { Length: > 0 } handle)
             {
-                var profileUrl = ForumReputationSnapshot.ProfileUrl(handle);
-                @if (AccountStore.CompareForumHandles(handle, source) == 0)
+                @if (!AccountStore.CanImportForumReputation(handle))
+                {
+                    <p>Verified forum profile linked.</p>
+                }
+                else if (AccountStore.CompareForumHandles(handle, source) == 0)
                 {
                     <p>Verified forum profile <strong class="account-verified-community">@handle</strong>.</p>
                 }
                 else
                 {
-                    <p>Verified forum profile <a class="account-verified-community" href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
+                    <p>Verified forum profile <a class="account-verified-community" href="@ForumReputationSnapshot.ProfileUrl(handle)" rel="noreferrer" referrerpolicy="no-referrer">@handle</a>.</p>
                 }
             }
             else if (Model.PendingCommunityHandle is { } invitation)
             {
-                <p>Your earlier invitation to link the forum profile <strong>@invitation</strong> is waiting for your confirmation.</p>
+                <p>Your earlier invitation to link a forum profile is waiting for your confirmation.
+                    @if (AccountStore.CanImportForumReputation(invitation))
+                    {
+                        <strong>@invitation</strong>
+                    }
+                </p>
                 <form method="post" asp-page-handler="ClaimCommunity">
                     <button class="account-action" type="submit">Link forum profile</button>
                 </form>
@@ -253,15 +261,18 @@
                 <h3>Private forum shortcut</h3>
                 @if (Model.SavedCommunityHandle is { Length: > 0 } savedHandle)
                 {
-                    var savedUrl = ForumReputationSnapshot.ProfileUrl(savedHandle);
-                    @if (AccountStore.CompareForumHandles(savedHandle, source) == 0 ||
+                    @if (!AccountStore.CanImportForumReputation(savedHandle))
+                    {
+                        <p>A private forum shortcut is saved.</p>
+                    }
+                    else if (AccountStore.CompareForumHandles(savedHandle, source) == 0 ||
                         AccountStore.CompareForumHandles(savedHandle, Model.CommunityHandle) == 0)
                     {
                         <p>Saved forum username <strong>@savedHandle</strong>.</p>
                     }
                     else
                     {
-                        <p>Saved profile (unverified) <a href="@savedUrl" rel="noreferrer" referrerpolicy="no-referrer">@savedHandle</a>.</p>
+                        <p>Saved profile (unverified) <a href="@ForumReputationSnapshot.ProfileUrl(savedHandle)" rel="noreferrer" referrerpolicy="no-referrer">@savedHandle</a>.</p>
                     }
                 }
                 <form method="post" asp-page-handler="SaveCommunityProfile" class="account-form">

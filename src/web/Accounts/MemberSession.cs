@@ -1,7 +1,7 @@
 using System.Net;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
@@ -13,11 +13,13 @@ namespace HeroesWatch.Web.Accounts;
 internal sealed record AccountFlow(string? Nonce = null, string? Provider = null,
     string? Subject = null, string? Email = null, string? Token = null)
 {
-    // Restored from the protector's authenticated envelope on every request.
     internal DateTimeOffset ExpiresAt { get; init; }
+    [JsonIgnore] internal string? Reference { get; init; }
+    public override string ToString() => nameof(AccountFlow);
 }
 
-public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEnvironment environment, TimeProvider? clock = null)
+public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEnvironment environment, AccountStore store,
+    TimeProvider? clock = null) : IDisposable
 {
     internal const string NoticeKey = "HeroesWatch.AccountNotice";
     private const string SessionClaim = "hw:sid";
@@ -25,8 +27,7 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
     private const string OwnerProperty = "hw:owner";
     private const string SessionProperty = "hw:session";
     private readonly TimeProvider time = clock ?? TimeProvider.System;
-    private readonly ITimeLimitedDataProtector flowProtector =
-        protection.CreateProtector("HeroesWatch.AccountFlow.v2").ToTimeLimitedDataProtector();
+    private readonly SignInHandoffs handoffs = new(store.DataDirectory, protection, clock ?? TimeProvider.System);
 
     internal static string? MemberId(ClaimsPrincipal user) => user.FindFirstValue(ClaimTypes.NameIdentifier);
 
@@ -78,20 +79,15 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
         {
             return null;
         }
-        try
-        {
-            var json = flowProtector.Unprotect(value, out var expiry);
-            if (expiry <= time.GetUtcNow() || JsonSerializer.Deserialize<AccountFlow>(json) is not { } flow)
-                return null;
-            return flow with { ExpiresAt = expiry };
-        }
-        catch (Exception exception) when (exception is CryptographicException or JsonException or FormatException)
-        {
-            return null;
-        }
+        var flow = handoffs.Read<AccountFlow>(SignInHandoffs.Flow, value);
+        return flow is null ? null : flow with { ExpiresAt = Deadline(value), Reference = value };
     }
 
-    internal bool SaveFlow(HttpContext context, AccountFlow flow, DateTimeOffset expiry)
+    // ReadFlow only calls this after authenticating the purpose-bound server record and deadline.
+    private static DateTimeOffset Deadline(string reference) =>
+        new(Convert.ToInt64(reference[..16], 16), TimeSpan.Zero);
+
+    internal bool SaveFlow(HttpContext context, AccountFlow flow, DateTimeOffset expiry, AccountFlow? replace = null)
     {
         var remaining = expiry - time.GetUtcNow();
         if (remaining <= TimeSpan.Zero || remaining > SignInLifetime.Duration)
@@ -99,13 +95,43 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
             ClearFlow(context);
             return false;
         }
-        var ticket = flowProtector.Protect(JsonSerializer.Serialize(flow), expiry);
-        context.Response.Cookies.Append(CookieName(context, "Flow"), ticket, CookieSettings(context, remaining));
+        if (handoffs.Save(SignInHandoffs.Flow, flow, expiry) is not { } reference)
+            return false;
+        if (replace?.Reference is { } previous)
+        {
+            if (handoffs.Read<AccountFlow>(SignInHandoffs.Flow, previous, consume: true) is null)
+            {
+                handoffs.Remove(SignInHandoffs.Flow, reference);
+                return false;
+            }
+        }
+        else
+        {
+            handoffs.Remove(SignInHandoffs.Flow, context.Request.Cookies[CookieName(context, "Flow")]);
+        }
+        context.Response.Cookies.Append(CookieName(context, "Flow"), reference, CookieSettings(context, remaining));
         return true;
     }
 
-    internal void ClearFlow(HttpContext context) =>
+    internal void ClearFlow(HttpContext context)
+    {
+        handoffs.Remove(SignInHandoffs.Flow, context.Request.Cookies[CookieName(context, "Flow")]);
         context.Response.Cookies.Delete(CookieName(context, "Flow"), CookieSettings(context, TimeSpan.Zero));
+    }
+
+    internal bool ConsumeFlow(HttpContext context, AccountFlow flow)
+    {
+        if (handoffs.Read<AccountFlow>(SignInHandoffs.Flow, flow.Reference, consume: true) is null)
+            return false;
+        context.Response.Cookies.Delete(CookieName(context, "Flow"), CookieSettings(context, TimeSpan.Zero));
+        return true;
+    }
+
+    internal string? StoreExternal(ExternalIdentity identity, DateTimeOffset expires) =>
+        handoffs.Save(SignInHandoffs.Provider, identity, expires);
+
+    internal ExternalIdentity? ConsumeExternal(string? reference) =>
+        handoffs.Read<ExternalIdentity>(SignInHandoffs.Provider, reference, consume: true);
 
     // This quiet period is for the browser; issuance limits in the store also apply across browsers.
     internal bool RecentlyRequested(HttpContext context) =>
@@ -132,7 +158,8 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
             properties.Items[OwnerProperty] = MemberId(context.User);
             properties.Items[SessionProperty] = context.User.FindFirstValue(SessionClaim);
         }
-        SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme), expiry);
+        if (!SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme), expiry))
+            return new LocalRedirectResult(link ? "/account?status=provider-error" : "/login?error=external");
         return new ChallengeResult(provider.Scheme, properties);
     }
 
@@ -157,12 +184,25 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
         var identity = new ClaimsIdentity(
             [
                 new Claim(ClaimTypes.NameIdentifier, member.Id),
-                new Claim(ClaimTypes.Name, member.Email),
-                new Claim(ClaimTypes.Email, member.Email),
                 new Claim(SessionClaim, WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32)))
             ],
             CookieAuthenticationDefaults.AuthenticationScheme);
         return context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
             new ClaimsPrincipal(identity), new AuthenticationProperties { IsPersistent = true });
     }
+
+    internal static void MinimizeSessionClaims(CookieValidatePrincipalContext context)
+    {
+        if (context.Principal?.Claims.Any(c => c.Type is ClaimTypes.Name or ClaimTypes.Email) != true)
+            return;
+        // Preserve existing signed-in sessions while renewing pre-upgrade tickets without the email copies.
+        var principal = context.Principal.Clone();
+        foreach (var identity in principal.Identities)
+            foreach (var claim in identity.Claims.Where(c => c.Type is ClaimTypes.Name or ClaimTypes.Email).ToArray())
+                identity.RemoveClaim(claim);
+        context.ReplacePrincipal(principal);
+        context.ShouldRenew = true;
+    }
+
+    public void Dispose() => handoffs.Dispose();
 }

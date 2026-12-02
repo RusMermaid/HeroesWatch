@@ -18,7 +18,7 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
     public bool GoogleEnabled => external.Find("Google") is not null;
     public bool YandexEnabled => external.Find("Yandex") is not null;
     public bool AwaitingCode { get; private set; }
-    public string? PendingEmail { get; private set; }
+    public bool HasProviderEmail { get; private set; }
     public string? PendingProvider { get; private set; }
     public string? Message { get; private set; }
 
@@ -90,7 +90,7 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         // Only an explicitly confirmed provider proof can accompany this mailbox challenge.
         var next = new AccountFlow(Provider: flow?.Subject is null ? null : flow.Provider,
             Subject: flow?.Subject, Email: challenge.Email, Token: challenge.Token);
-        if (!session.SaveFlow(HttpContext, next, challenge.ExpiresAt))
+        if (!session.SaveFlow(HttpContext, next, challenge.ExpiresAt, flow))
         {
             store.CancelEmailChallenge(challenge.Token);
             return Show(null, "This sign-in expired. Please start again.");
@@ -110,9 +110,6 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
             return Show(null, "Request a fresh code in this browser to continue.");
         }
         var code = Code?.Trim();
-        // Never echo a submitted one-time code back through Razor's input tag helper.
-        ModelState.Remove(nameof(Code));
-        Code = null;
         if (code is not { Length: 8 } || !code.All(char.IsAsciiDigit))
         {
             return Show(flow, "Enter the eight digits from the email.");
@@ -159,15 +156,15 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
     public async Task<IActionResult> OnGetExternalCompleteAsync()
     {
         var result = await HttpContext.AuthenticateAsync(ExternalSignIn.CookieScheme);
-        var identity = ExternalSignIn.ReadIdentity(result);
+        var identity = ExternalSignIn.ConsumeIdentity(result, session);
         var flow = session.ReadFlow(HttpContext);
         await HttpContext.SignOutAsync(ExternalSignIn.CookieScheme);
-        if (identity is null || flow is null || result.Properties is null || !MemberSession.MatchesChallenge(flow, identity, result.Properties))
+        if (identity is null || flow is null || result.Properties is null ||
+            !MemberSession.MatchesChallenge(flow, identity, result.Properties) || !session.ConsumeFlow(HttpContext, flow))
         {
             return ProviderFailure();
         }
 
-        session.ClearFlow(HttpContext);
         if (MemberSession.IsLink(result.Properties))
         {
             if (!MemberSession.IsLinkOwner(User, result.Properties))
@@ -226,8 +223,13 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
     private PageResult Show(AccountFlow? flow, string? message = null)
     {
         AwaitingCode = flow?.Token is not null;
-        PendingEmail = flow?.Email;
+        HasProviderEmail = flow?.Subject is not null && flow.Email is not null;
         PendingProvider = flow?.Subject is null ? null : flow.Provider;
+        // Input tag helpers also consult ModelState. Private identifiers belong only to the incoming form.
+        Email = null;
+        Code = null;
+        ModelState.Remove(nameof(Email));
+        ModelState.Remove(nameof(Code));
         Message = message;
         return Page();
     }

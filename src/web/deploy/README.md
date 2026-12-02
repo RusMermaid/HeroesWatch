@@ -6,6 +6,8 @@ Published files are stored under `/opt/heroeswatch/releases/`; `/opt/heroeswatch
 
 ## Member accounts
 
+For the optional PostgreSQL account backend, see the [member database provisioning, migration and recovery runbook](members/README.md). SQLite is the default.
+
 The service keeps the member database at `/var/lib/heroeswatch/accounts/accounts.sqlite3` and ASP.NET Core data-protection keys in the sibling `keys/` directory. Both belong to the service's private systemd state and survive a change of release. The game database remains separate. Use SQLite's backup facility for the live database and protect backups of the keys and database.
 
 The unit reads the optional root-owned file `/etc/heroeswatch/accounts.env` (mode `0600`). Supply systemd environment assignments there, then restart `heroeswatch.service` to apply changes. Provider consoles can use `https://heroeswatch.net/privacy` for the public account privacy page.
