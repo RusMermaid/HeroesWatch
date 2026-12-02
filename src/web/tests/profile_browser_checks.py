@@ -38,6 +38,8 @@ def check_profile_rows(page, base_url, path, *, linked, owner):
     expect(news.locator(".news-reputation-value")).to_have_text("0")
     expect(news.locator(".reputation-star")).to_have_count(0)
     expect(main.locator("details, form")).to_have_count(0)
+    expect(main.locator("#member-status")).to_have_text("Founder" if linked else "Member")
+    expect(main.locator("#founder-badge")).to_have_count(0)
     settings = main.get_by_role("link", name="Account settings")
     expect(settings).to_have_count(1 if owner else 0)
     if owner:
@@ -104,6 +106,12 @@ def check_profiles(browser, args):
                             )
                             """, (int(time()), dj_email))
                         assert updated.rowcount == 1, "The verified test member did not start following Dj"
+                        assigned = fixture_db.execute("""
+                            INSERT INTO member_statuses (member_id, status)
+                            SELECT claimed_member_id, 'Founder' FROM community_roster
+                            WHERE email = ? AND claimed_member_id IS NOT NULL
+                            """, (dj_email,))
+                        assert assigned.rowcount == 1, "The verified test member has no stable account ID"
 
                     for width in (320, 390, 1440):
                         for page, path, linked, owner in (
