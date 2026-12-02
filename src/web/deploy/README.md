@@ -38,7 +38,7 @@ An upgrade preserves previously claimed links. An ordinary repeat import leaves 
 
 For a member without a local nickname, the store uses the approved forum handle if it is valid and available. A nickname conflict still allows the verified forum link. The member can choose an available local nickname on `/account`. Nickname edits and private forum shortcuts affect only the Heroes Watch account store.
 
-### Record a Heroes Watch quality-point award
+### Existing Heroes Watch quality-point ledger
 
 The local moderator ledger uses verified member email to find an existing account. Its event identifiers make retries safe. Supply a private UTF-8 JSON array, for example:
 
@@ -46,9 +46,9 @@ The local moderator ledger uses verified member email to find an existing accoun
 [{"eventId":"map-contest-2026-award-14","email":"member@example.invalid","points":1,"reason":"Reviewed the winning map"}]
 ```
 
-Use the same service identity and stdin invocation shown above, replacing `accounts import-community --input -` with `accounts award-reputation --input -`. A signed nonzero number records an award or deduction. Repeating an identical event adds no points. The local ledger is independent of forum snapshots and account permissions.
+Use the same service identity and stdin invocation shown above, replacing `accounts import-community --input -` with `accounts award-reputation --input -`. A signed nonzero number records an award or deduction. Repeating an identical event adds no points. The existing ledger is retained. News Reputation has its own release-zero value.
 
-The Founder rank sets the local Reputation score to 117. Set `Reputation__FounderMemberId` in the website service environment to the existing verified founder account's immutable `members.id` (32 lowercase hexadecimal characters). The member keeps this rank across nickname and provider changes. Other members' ranks follow their forum stars and local quality-point awards.
+Member status is assigned by an operator using the immutable `members.id`. The `member_statuses` table stores Member, Founder, CoFounder or Moderator. A member without a status row displays Member. Keep the badge recipient’s immutable ID (32 lowercase hexadecimal characters) in `Reputation__FounderMemberId`. This independent setting displays the honorary 7 and five purple stars. Both features concern profile presentation. Authentication and permissions use their existing rules.
 
 ## Existing shared services
 

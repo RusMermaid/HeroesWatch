@@ -139,8 +139,7 @@
     padding-block-start: .15rem;
 }
 
-.account-nickname-edit > summary,
-.account-reputation-details > summary {
+.account-nickname-edit > summary {
     width: fit-content;
     max-width: 100%;
     min-height: 2.5rem;
@@ -237,86 +236,19 @@
     font-weight: 700;
 }
 
+.account-member-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .35rem;
+}
+
 .account-reputation {
-    container-type: inline-size;
     margin-block-end: .85rem;
 }
 
-.account-reputation-details[open] > summary {
-    margin-block-end: .5rem;
-}
-
-.account-reputation-grid {
-    display: grid;
-    margin: 0 0 .8rem;
-    border-block: 1px solid #b8a586;
-}
-
-.account-reputation-grid > div {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: baseline;
-    gap: .2rem .65rem;
-    min-width: 0;
-    padding-block: .65rem;
-}
-
-.account-reputation-grid > div + div {
-    border-block-start: 1px solid #b8a586;
-}
-
-.account-reputation-grid dt {
-    font-weight: 700;
-    line-height: 1.3;
-}
-
-.account-reputation-grid dd {
-    margin: 0;
-    color: #223647;
-    font-size: 1.35rem;
-    font-variant-numeric: lining-nums tabular-nums;
-    font-weight: 700;
-    line-height: 1.2;
-    overflow-wrap: anywhere;
-    text-align: end;
-}
-
-.account-reputation-rank {
-    display: flex;
-    align-items: baseline;
-    gap: .55rem;
-    margin-block-end: .5rem;
-    color: #1b375c;
-}
-
-.account-reputation-rank h2 {
-    margin: 0;
-}
-
-.account-reputation-value {
-    display: inline-flex;
-    align-items: center;
-    gap: .25rem;
-}
-
-.account-reputation-count {
-    font: 700 1.25rem/1.2 var(--display);
-    font-variant-numeric: lining-nums tabular-nums;
-}
-
-.account-reputation-grid .account-reputation-status {
-    color: #4d4437;
-    font-size: .9rem;
-    line-height: 1.3;
-}
-
-.account-forum-stars {
-    display: block;
-    margin-block-start: .2rem;
-    color: #4d4437;
-    font-size: .88rem;
-    font-weight: 700;
-    line-height: 1.3;
+.account-reputation .reputation-rows {
+    margin-block-end: .8rem;
 }
 
 .account-reputation .account-reputation-source {
@@ -335,35 +267,6 @@
 
 .account-reputation-actions > form {
     max-width: 100%;
-}
-
-@container (min-width: 29rem) {
-    .account-reputation-grid {
-        grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-        padding-block: .75rem;
-    }
-
-    .account-reputation-grid > div {
-        display: flex;
-        flex-direction: column;
-        align-items: start;
-        gap: .25rem;
-        padding: 0 1rem;
-    }
-
-    .account-reputation-grid > div:first-child {
-        padding-inline-start: 0;
-    }
-
-    .account-reputation-grid > div + div {
-        border-block-start: 0;
-        border-inline-start: 1px solid #b8a586;
-    }
-
-    .account-reputation-grid dd {
-        font-size: 1.65rem;
-        text-align: start;
-    }
 }
 
 .account-form {

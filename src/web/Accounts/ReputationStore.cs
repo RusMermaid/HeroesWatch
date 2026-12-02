@@ -4,31 +4,18 @@ using Microsoft.Data.Sqlite;
 
 namespace HeroesWatch.Web.Accounts;
 
-public sealed record ForumReputationSnapshot(string Handle, int QualityPoints, int RedStars, DateTimeOffset CapturedAt);
+public sealed record ForumReputationSnapshot(string Handle, int QualityPoints, int RedStars, DateTimeOffset CapturedAt)
+{
+    public static string ProfileUrl(string handle) =>
+        $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}";
+}
 
 public sealed record MemberReputation(long LocalPoints, string? FollowedHandle, ForumReputationSnapshot? Forum,
-    DateTimeOffset? LastFailureAt, DateTimeOffset? NextRefreshAt, bool IsFounder = false,
-    bool HasFollowDecision = false)
+    DateTimeOffset? LastFailureAt, DateTimeOffset? NextRefreshAt, bool HasFounderBadge = false,
+    bool HasFollowDecision = false, MemberStatus Status = MemberStatus.Member)
 {
-    private const int StartingStars = 2;
-    private const int LocalTierLimit = 5;
-    private const int FounderStars = 117;
-
-    public int Stars => CalculateStars(LocalPoints, Forum?.RedStars, IsFounder);
-
-    internal static int CalculateStars(long localPoints, int? forumStars, bool isFounder)
-    {
-        if (isFounder)
-            return FounderStars;
-
-        var baseline = Math.Clamp(forumStars ?? StartingStars, 0, FounderStars - 1);
-        var ceiling = Math.Max(baseline, LocalTierLimit);
-        // Bound the signed adjustment before adding it to avoid overflowing on large award totals.
-        return baseline + (int)Math.Clamp(localPoints, -baseline, ceiling - baseline);
-    }
-
-    public long? TotalPoints => FollowedHandle is null ? LocalPoints
-        : Forum is { } snapshot ? checked(LocalPoints + snapshot.QualityPoints) : null;
+    public int NewsReputation => AccountStore.InitialNewsReputation;
+    public string StatusLabel => MemberStatusNames.Label(Status);
 }
 
 public sealed record ReputationRefreshLease(string MemberId, string Handle, string Token);
@@ -36,6 +23,8 @@ public sealed record ReputationAward(string EventId, string Email, int Points, s
 
 public sealed partial class AccountStore
 {
+    // News participation has no earning rules yet. The legacy award ledger remains independent.
+    internal const int InitialNewsReputation = 0;
     private const int RefreshAfterSuccess = 24 * 60 * 60;
     private const int RefreshAfterFailure = 60 * 60;
     private const string ClearForumSnapshot = """
@@ -82,8 +71,10 @@ public sealed partial class AccountStore
         using var query = Command(connection, null, """
             SELECT (SELECT COALESCE(SUM(points), 0) FROM reputation_awards WHERE member_id = m.id),
                    f.followed_handle, f.quality_points, f.red_stars, f.captured_at, f.failed_at, f.next_attempt_at,
-                   f.member_id IS NOT NULL
-            FROM members AS m LEFT JOIN member_forum_reputation AS f ON f.member_id = m.id
+                   f.member_id IS NOT NULL, COALESCE(s.status, 'Member')
+            FROM members AS m
+            LEFT JOIN member_forum_reputation AS f ON f.member_id = m.id
+            LEFT JOIN member_statuses AS s ON s.member_id = m.id
             WHERE m.id = $id;
             """, ("$id", memberId));
         using var reader = query.ExecuteReader();
@@ -91,19 +82,29 @@ public sealed partial class AccountStore
             throw new InvalidOperationException("The member account could not be found.");
 
         var local = reader.GetInt64(0);
-        var isFounder = string.Equals(memberId, founderMemberId, StringComparison.Ordinal);
+        var hasFounderBadge = string.Equals(memberId, founderMemberId, StringComparison.Ordinal);
+        var status = MemberStatusNames.Parse(reader.GetString(8));
         if (reader.IsDBNull(1))
-            return new(local, null, null, null, null, isFounder, reader.GetBoolean(7));
+            return new(local, null, null, null, null, hasFounderBadge, reader.GetBoolean(7), status);
         var handle = reader.GetString(1);
-        var snapshot = reader.IsDBNull(4) ? null : new ForumReputationSnapshot(handle, reader.GetInt32(2),
-            reader.GetInt32(3), DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(4)));
+        var snapshot = ReadForumSnapshot(reader, 2, handle);
         var next = reader.GetInt64(6);
         return new(local, handle, snapshot,
             reader.IsDBNull(5) ? null : DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(5)),
-            next == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(next), isFounder, HasFollowDecision: true);
+            next == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(next), hasFounderBadge, HasFollowDecision: true,
+            Status: status);
     }
 
-    private static int CompareForumHandles(string? first, string? second) =>
+    private static ForumReputationSnapshot? ReadForumSnapshot(SqliteDataReader reader, int firstColumn, string handle)
+    {
+        if (reader.IsDBNull(firstColumn) || reader.IsDBNull(firstColumn + 1) || reader.IsDBNull(firstColumn + 2))
+            return null;
+
+        return new ForumReputationSnapshot(handle, reader.GetInt32(firstColumn), reader.GetInt32(firstColumn + 1),
+            DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(firstColumn + 2)));
+    }
+
+    internal static int CompareForumHandles(string? first, string? second) =>
         string.Compare(first?.Normalize(), second?.Normalize(), StringComparison.OrdinalIgnoreCase);
 
     private static string? FindForumHandleSpelling(SqliteConnection connection, SqliteTransaction transaction,

@@ -1,5 +1,6 @@
 @page "/account"
 @using System.Globalization
+@using HeroesWatch.Web.Accounts
 @model HeroesWatch.Web.Pages.AccountModel
 @{
     ViewData["Title"] = "Account settings";
@@ -8,7 +9,7 @@
     var reading = followed is null ? null : Model.Reputation.Forum;
     var source = reading?.Handle ?? followed;
     var alternatives = Model.ReputationSources
-        .Where(handle => !string.Equals(handle, followed, StringComparison.OrdinalIgnoreCase)).ToArray();
+        .Where(handle => AccountStore.CompareForumHandles(handle, followed) != 0).ToArray();
 }
 
 @section Head {
@@ -40,6 +41,16 @@
                     <dd class="account-address" dir="auto">@Model.CurrentNickname</dd>
                 </div>
             }
+            <div>
+                <dt>Member status</dt>
+                <dd class="account-member-status">
+                    <span class="profile-badge member-status" id="member-status">@Model.Reputation.StatusLabel</span>
+                    @if (Model.Reputation.HasFounderBadge)
+                    {
+                        <partial name="_FounderBadge" />
+                    }
+                </dd>
+            </div>
             <div>
                 <dt>Verified email</dt>
                 <dd class="account-address" dir="ltr">@Model.Email</dd>
@@ -96,110 +107,84 @@
     </div>
 
     <section class="account-panel account-reputation" id="reputation" aria-labelledby="reputation-heading">
-        <div class="account-reputation-rank" id="reputation-rank">
-            <h2 id="reputation-heading">Reputation</h2>
-            <span class="account-reputation-value">
-                <span class="account-reputation-count">@Model.Reputation.Stars.ToString("N0", CultureInfo.InvariantCulture)</span>
-                <span class="reputation-star" aria-hidden="true"></span>
-            </span>
-        </div>
+        <h2 id="reputation-heading">Reputation settings</h2>
 
-        <details class="account-reputation-details" id="reputation-details" open="@Model.OpenReputationDetails">
-            <summary>Reputation details</summary>
-            @if (Model.Reputation.IsFounder)
-            {
-                <p>Your Founder rank sets your Reputation to @Model.Reputation.Stars. Your recorded quality points (QP) appear below.</p>
-            }
-            else
-            {
-                <p>Your Reputation starts at two, or at the red-star count from your connected forum profile. Each local quality point (QP) adds one to that score and a deduction takes one away. The usual maximum is five. A higher forum rank keeps its higher limit.</p>
-            }
-            <dl class="account-reputation-grid">
-                <div>
-                    <dt>Heroes Watch QP</dt>
-                    <dd id="reputation-local">@Model.Reputation.LocalPoints.ToString("+#,0;-#,0;0", CultureInfo.InvariantCulture)</dd>
-                </div>
-                <div>
-                    <dt>Forum Quality Count</dt>
+        <dl class="reputation-rows">
+            <div class="reputation-row" id="forum-reputation">
+                <dt>Heroes Community</dt>
+                <dd id="reputation-forum">
+                    <span class="reputation-separator" aria-hidden="true">·</span>
                     @if (reading is not null)
                     {
-                        <dd id="reputation-forum">
-                            @reading.QualityPoints
-                            <span class="account-forum-stars">
-                                @reading.RedStars @(reading.RedStars == 1 ? "red star" : "red stars")
-                            </span>
-                        </dd>
+                        <partial name="_ForumReputationReading" model="reading" />
                     }
                     else
                     {
-                        var state = followed is null ? "No profile followed" :
+                        var state = followed is null ? "Not linked" :
                             Model.Reputation.LastFailureAt is null ? "Awaiting a reading" : "Unavailable";
-                        <dd class="account-reputation-status" id="reputation-forum">@state</dd>
+                        <span class="reputation-status forum-reputation-status">@state</span>
                     }
-                </div>
-                @if (reading is not null && Model.Reputation.TotalPoints is { } total)
-                {
-                    <div>
-                        <dt>Combined QP</dt>
-                        <dd id="reputation-total">@total.ToString("N0", CultureInfo.InvariantCulture)</dd>
-                    </div>
-                }
-            </dl>
-
-            @if (source is not null)
-            {
-                var publicUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(source)}";
-                <p class="account-reputation-source">
-                    Heroes Watch checks the public profile <a class="account-reputation-profile" href="@publicUrl" rel="noreferrer" referrerpolicy="no-referrer">@source</a> on Heroes Community.
-                    @if (!string.Equals(source, Model.CommunityHandle, StringComparison.OrdinalIgnoreCase))
-                    {
-                        <span>This shortcut is unverified. Its forum reading is private. Your public Reputation uses local points and a verified forum rank.</span>
-                    }
-                    @if (reading is not null)
-                    {
-                        var checkedUtc = reading.CapturedAt.ToUniversalTime();
-                        <span>Last read <time datetime="@checkedUtc.ToString("O", CultureInfo.InvariantCulture)">@checkedUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
-                    }
-                    @if (Model.Reputation.LastFailureAt is { } failure && (reading is null || failure > reading.CapturedAt))
-                    {
-                        <span>The latest check was unavailable.</span>
-                    }
-                    @if (reading is null && Model.Reputation.NextRefreshAt is { } retry)
-                    {
-                        var retryUtc = retry.ToUniversalTime();
-                        <span>We can check again on your next visit after <time datetime="@retryUtc.ToString("O", CultureInfo.InvariantCulture)">@retryUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
-                    }
-                </p>
-            }
-            @if (followed is null && Model.Reputation.HasFollowDecision)
-            {
-                <p class="account-option-status">Forum reputation is disconnected. Your local quality points still count.</p>
-            }
-            <div class="account-reputation-actions">
-                @foreach (var candidate in alternatives)
-                {
-                    <form method="post" asp-page-handler="FollowReputation">
-                        <input type="hidden" name="handle" value="@candidate">
-                        @{
-                            var action = followed is not null ? "Switch to" :
-                                Model.Reputation.HasFollowDecision ? "Reconnect to" : "Connect to";
-                        }
-                        <button class="account-action" type="submit">@action @candidate</button>
-                    </form>
-                }
-                @if (followed is not null)
-                {
-                    <form method="post" asp-page-handler="StopReputation">
-                        <button class="account-text-button" type="submit" aria-describedby="disconnect-hint">Disconnect forum reputation</button>
-                        <p class="account-option-status" id="disconnect-hint">Disconnecting removes the saved forum reading. You keep your local QP.</p>
-                    </form>
-                }
-                else if (alternatives.Length == 0)
-                {
-                    <a href="#CommunityProfile">Add a forum profile</a>
-                }
+                </dd>
             </div>
-        </details>
+            <div class="reputation-row" id="news-reputation">
+                <dt>News Reputation</dt>
+                <dd>
+                    <span class="reputation-separator" aria-hidden="true">·</span>
+                    <span class="news-reputation-value">@Model.Reputation.NewsReputation.ToString("N0", CultureInfo.InvariantCulture)</span>
+                </dd>
+            </div>
+        </dl>
+
+        @if (source is not null)
+        {
+            var publicUrl = ForumReputationSnapshot.ProfileUrl(source);
+            <p class="account-reputation-source">
+                Heroes Watch checks <a class="account-reputation-profile" href="@publicUrl" rel="noreferrer" referrerpolicy="no-referrer">@source</a> when you visit your account.
+                @if (AccountStore.CompareForumHandles(source, Model.CommunityHandle) != 0)
+                {
+                    <span>This profile is unverified. Its readings are visible only in your account.</span>
+                }
+                @if (reading is not null)
+                {
+                    var checkedUtc = reading.CapturedAt.ToUniversalTime();
+                    <span>Last read <time datetime="@checkedUtc.ToString("O", CultureInfo.InvariantCulture)">@checkedUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
+                }
+                @if (Model.Reputation.LastFailureAt is { } failure && (reading is null || failure > reading.CapturedAt))
+                {
+                    <span>The latest check was unavailable.</span>
+                }
+                @if (reading is null && Model.Reputation.NextRefreshAt is { } retry)
+                {
+                    var retryUtc = retry.ToUniversalTime();
+                    <span>We can check again on your next visit after <time datetime="@retryUtc.ToString("O", CultureInfo.InvariantCulture)">@retryUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
+                }
+            </p>
+        }
+
+        <div class="account-reputation-actions">
+            @foreach (var candidate in alternatives)
+            {
+                <form method="post" asp-page-handler="FollowReputation">
+                    <input type="hidden" name="handle" value="@candidate">
+                    @{
+                        var action = followed is not null ? "Switch to" :
+                            Model.Reputation.HasFollowDecision ? "Reconnect to" : "Connect to";
+                    }
+                    <button class="account-action" type="submit">@action @candidate</button>
+                </form>
+            }
+            @if (followed is not null)
+            {
+                <form method="post" asp-page-handler="StopReputation">
+                    <button class="account-text-button" type="submit" aria-describedby="disconnect-hint">Disconnect forum reputation</button>
+                    <p class="account-option-status" id="disconnect-hint">Disconnecting removes the saved forum reading.</p>
+                </form>
+            }
+            else if (alternatives.Length == 0)
+            {
+                <a href="#CommunityProfile">Add a forum profile</a>
+            }
+        </div>
     </section>
 
     <div class="account-grid">
@@ -242,8 +227,8 @@
             <h2 id="community-heading"><partial name="_CommunityBrand" /></h2>
             @if (Model.CommunityHandle is { Length: > 0 } handle)
             {
-                var profileUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}";
-                @if (string.Equals(handle, source, StringComparison.OrdinalIgnoreCase))
+                var profileUrl = ForumReputationSnapshot.ProfileUrl(handle);
+                @if (AccountStore.CompareForumHandles(handle, source) == 0)
                 {
                     <p>Verified forum profile <strong class="account-verified-community">@handle</strong>.</p>
                 }
@@ -268,9 +253,9 @@
                 <h3>Private forum shortcut</h3>
                 @if (Model.SavedCommunityHandle is { Length: > 0 } savedHandle)
                 {
-                    var savedUrl = $"http://heroescommunity.com/member.php3?action=viewprofile&UserName={Uri.EscapeDataString(savedHandle)}";
-                    @if (string.Equals(savedHandle, source, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(savedHandle, Model.CommunityHandle, StringComparison.OrdinalIgnoreCase))
+                    var savedUrl = ForumReputationSnapshot.ProfileUrl(savedHandle);
+                    @if (AccountStore.CompareForumHandles(savedHandle, source) == 0 ||
+                        AccountStore.CompareForumHandles(savedHandle, Model.CommunityHandle) == 0)
                     {
                         <p>Saved forum username <strong>@savedHandle</strong>.</p>
                     }

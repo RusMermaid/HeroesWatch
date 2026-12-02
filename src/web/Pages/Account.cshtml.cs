@@ -32,7 +32,6 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
     public string? Message { get; private set; }
     public MemberReputation Reputation { get; private set; } = null!;
     public IReadOnlyList<string> ReputationSources { get; private set; } = [];
-    public bool OpenReputationDetails { get; private set; }
     public string? NicknameReputationSource => Reputation.FollowedHandle ?? ReputationSources.FirstOrDefault();
     public bool ShowNicknameFollow => CurrentNickname is null &&
         (AccountStore.CanImportForumReputation(Reputation.FollowedHandle) || (!Reputation.HasFollowDecision &&
@@ -56,9 +55,6 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         CommunityProfile = SavedCommunityHandle;
         Nickname = CurrentNickname ?? SuggestedNickname;
         var notice = TempData[MemberSession.NoticeKey] as string;
-        OpenReputationDetails = notice is "reputation-followed" or "reputation-stopped" or "shortcut-saved"
-            or "shortcut-cleared" or "shortcut-changed-follow-stopped" or "community-linked"
-            || status == "reputation-unavailable";
         Message = notice switch
         {
             "provider-linked" when LinkedProviders.Count > 0 => "Your sign-in provider is linked.",
@@ -69,7 +65,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             "shortcut-changed-follow-stopped" when Reputation.FollowedHandle is null =>
                 "Your private shortcut was updated. Its previous reputation source is disconnected.",
             "reputation-followed" when Reputation.FollowedHandle is not null => "The selected forum reputation is connected.",
-            "reputation-stopped" when Reputation.FollowedHandle is null => "Forum reputation is disconnected. Your local quality points are kept.",
+            "reputation-stopped" when Reputation.FollowedHandle is null => "Forum reputation is disconnected.",
             _ => status switch
             {
                 "provider-conflict" => "This provider could not be linked to your account.",
@@ -155,9 +151,9 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         if (!string.IsNullOrWhiteSpace(handle) && store.SetReputationFollow(member.Id, handle))
         {
             TempData[MemberSession.NoticeKey] = "reputation-followed";
-            return RedirectToPage("/Account", null, null, "reputation-details");
+            return RedirectToPage("/Account", null, null, "reputation");
         }
-        return RedirectToPage("/Account", null, new { status = "reputation-unavailable" }, "reputation-details");
+        return RedirectToPage("/Account", null, new { status = "reputation-unavailable" }, "reputation");
     }
 
     public async Task<IActionResult> OnPostStopReputationAsync()
@@ -168,7 +164,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         }
         store.SetReputationFollow(member.Id, null);
         TempData[MemberSession.NoticeKey] = "reputation-stopped";
-        return RedirectToPage("/Account", null, null, "reputation-details");
+        return RedirectToPage("/Account", null, null, "reputation");
     }
 
     public async Task<IActionResult> OnPostSaveCommunityProfileAsync()
@@ -180,7 +176,6 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         if (!TryReadCommunityHandle(CommunityProfile, out var handle))
         {
             LoadAccount(member);
-            OpenReputationDetails = true;
             FollowNicknameReputation = ShowNicknameFollow;
             Nickname = CurrentNickname ?? SuggestedNickname;
             Message = "Enter a forum username of up to 64 characters or its Heroes Community profile link.";
@@ -191,7 +186,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         var stopped = previousSource is not null && store.GetReputation(member.Id).FollowedHandle is null;
         TempData[MemberSession.NoticeKey] = stopped ? "shortcut-changed-follow-stopped" :
             handle is null ? "shortcut-cleared" : "shortcut-saved";
-        return RedirectToPage("/Account", null, null, "reputation-details");
+        return RedirectToPage("/Account", null, null, "reputation");
     }
 
     private void LoadAccount(Member member)

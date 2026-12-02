@@ -1,0 +1,10 @@
+@{
+    const int value = 7;
+    const int starCount = 5;
+}
+
+<span class="profile-badge founder-badge" id="founder-badge" role="img"
+      aria-label="@($"Founder badge: {value}, {starCount} purple stars")">
+    <span class="founder-badge-value" aria-hidden="true">@value</span>
+    <partial name="_ReputationStars" model="starCount" />
+</span>

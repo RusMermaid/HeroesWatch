@@ -6,6 +6,7 @@ from html import escape
 from playwright.sync_api import Error, TimeoutError, expect, sync_playwright
 
 from game_navigation import ARTICLE, BOARDS, LINK_GROUPS, VIDEOS, site_arguments, site_url
+from profile_browser_checks import check_profiles
 
 
 def open_page(page, url):
@@ -325,11 +326,15 @@ if __name__ == "__main__":
     parser = site_arguments(__doc__)
     parser.add_argument("--channel", help="Use an installed Chromium channel, for example chrome")
     args = parser.parse_args()
-    with site_url(args) as base_url, sync_playwright() as playwright:
+    with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=args.channel)
-        script = check_layout_and_links(browser, base_url)
-        check_login_layout(browser, base_url)
-        check_carousel(browser, base_url, script)
-        check_videos(browser, base_url, use_live_provider=args.base_url is not None)
+        with site_url(args) as base_url:
+            script = check_layout_and_links(browser, base_url)
+            check_login_layout(browser, base_url)
+            check_carousel(browser, base_url, script)
+            check_videos(browser, base_url, use_live_provider=args.base_url is not None)
+        if args.base_url is None:
+            check_profiles(browser, args)
+            print("Chromium verified public and signed-in hero profiles on mobile and desktop.")
         browser.close()
     print("Chromium verified navigation, the carousel, and inline and fullscreen playback controls.")

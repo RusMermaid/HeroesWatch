@@ -1,19 +1,65 @@
 @page "/u/hero/{handle}"
 @using System.Globalization
+@using HeroesWatch.Web.Accounts
 @model HeroesWatch.Web.Pages.HeroProfileModel
 @{
     ViewData["Title"] = Model.Profile.DisplayName;
+    var forumHandle = Model.Profile.VerifiedForumHandle;
+    var reading = Model.Profile.ForumReading;
+    var initial = StringInfo.GetNextTextElement(Model.Profile.DisplayName).ToUpperInvariant();
 }
 
 <div class="hero-profile">
-    <h1 class="section-heading" dir="auto">@Model.Profile.DisplayName</h1>
-
-    <section class="hero-profile-reputation" aria-labelledby="reputation-heading">
-        <h2 id="reputation-heading">Reputation</h2>
-        <div class="hero-profile-reputation-value">
-            <span class="hero-profile-reputation-count">@Model.Profile.Reputation.ToString("N0", CultureInfo.InvariantCulture)</span>
-            <span class="reputation-star" aria-hidden="true"></span>
+    <div class="hero-profile-heading">
+        <span class="hero-profile-avatar" aria-hidden="true">@initial</span>
+        <div class="hero-profile-identity">
+            <h1 class="section-heading" dir="auto">@Model.Profile.DisplayName</h1>
+            <div class="hero-profile-roles">
+                <span class="profile-badge member-status" id="member-status">@Model.Profile.StatusLabel</span>
+                @if (Model.Profile.HasFounderBadge)
+                {
+                    <partial name="_FounderBadge" />
+                }
+            </div>
         </div>
+    </div>
+
+    <section id="hero-profile-about" aria-labelledby="hero-profile-about-heading">
+        <h2 id="hero-profile-about-heading">About</h2>
+        <dl class="reputation-rows">
+            <div class="reputation-row" id="forum-reputation">
+                <dt>
+                    @if (forumHandle is not null)
+                    {
+                        var profileUrl = ForumReputationSnapshot.ProfileUrl(forumHandle);
+                        <a class="forum-reputation-profile" href="@profileUrl" rel="noreferrer" referrerpolicy="no-referrer"
+                           aria-label="@($"Heroes Community profile for {forumHandle}")">Heroes Community</a>
+                    }
+                    else
+                    {
+                        <text>Heroes Community</text>
+                    }
+                </dt>
+                <dd>
+                    <span class="reputation-separator" aria-hidden="true">·</span>
+                    @if (reading is not null)
+                    {
+                        <partial name="_ForumReputationReading" model="reading" />
+                    }
+                    else
+                    {
+                        <span class="reputation-status forum-reputation-status">@(forumHandle is null ? "Not linked" : "Unavailable")</span>
+                    }
+                </dd>
+            </div>
+            <div class="reputation-row" id="news-reputation">
+                <dt>News Reputation</dt>
+                <dd>
+                    <span class="reputation-separator" aria-hidden="true">·</span>
+                    <span class="news-reputation-value">@Model.Profile.NewsReputation.ToString("N0", CultureInfo.InvariantCulture)</span>
+                </dd>
+            </div>
+        </dl>
     </section>
 
     @if (Model.CanEdit)
