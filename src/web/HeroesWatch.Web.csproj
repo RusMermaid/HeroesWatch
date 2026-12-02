@@ -13,7 +13,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <!-- Keep the SQLite migration and rollback tools on a native build with the 3.54.0 security fixes. -->
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
     <InternalsVisibleTo Include="HeroesWatch.ReputationChecks" />
     <InternalsVisibleTo Include="HeroesWatch.MemberPostgresChecks" />
   </ItemGroup>
