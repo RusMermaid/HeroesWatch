@@ -1,0 +1,9 @@
+@using System.Globalization
+@model HeroesWatch.Web.Accounts.ForumReputationSnapshot
+
+<span class="forum-reputation-points">@Model.QualityPoints.ToString("N0", CultureInfo.InvariantCulture) QP</span>
+<span class="sr-only">, @Model.RedStars @(Model.RedStars == 1 ? "purple star" : "purple stars")</span>
+@if (Model.RedStars > 0)
+{
+    <partial name="_ReputationStars" model="Model.RedStars" />
+}

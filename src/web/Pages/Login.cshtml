@@ -12,7 +12,7 @@
     <h1 class="section-heading">Login</h1>
     @if (!Model.AwaitingCode && Model.PendingProvider is null)
     {
-        <p class="account-footnote">Every member has a public profile showing their Heroes Watch nickname and Reputation. Email and sign-in details are private.</p>
+        <p class="account-footnote">Every member has a public profile showing their Heroes Watch nickname, member status and reputation. Email and sign-in details are private.</p>
     }
 
     @if (Model.Message is { Length: > 0 } message)

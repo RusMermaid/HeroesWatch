@@ -123,6 +123,18 @@ public sealed partial class AccountStore
         keys.ExecuteNonQuery();
         if (schemaVersion < 3)
             MigratePublicProfiles(connection, transaction);
+        if (schemaVersion < 4)
+        {
+            using var statuses = Command(connection, transaction, """
+                CREATE TABLE IF NOT EXISTS member_statuses (
+                    member_id TEXT PRIMARY KEY NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL CHECK(status IN ('Member', 'Founder', 'CoFounder', 'Moderator'))
+                );
+                PRAGMA user_version = 4;
+                """);
+            statuses.ExecuteNonQuery();
+        }
+
         RepairMissingPublicProfiles(connection, transaction);
         AttachApprovedProfiles(connection, transaction);
         InitializeReputation(connection, transaction);

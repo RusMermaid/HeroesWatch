@@ -138,6 +138,10 @@ def load_community_fixture(published, work, data_directory):
         {"email": OTHER_EMAIL, "handle": "OtherFixtureMember"},
         {"email": "conflict@example.test", "handle": COMMUNITY_HANDLE},
     ])
+    hold_fixture_forum_reads(data_directory)
+
+
+def hold_fixture_forum_reads(data_directory):
     # Keep synthetic usernames off the real forum. ReputationChecks uses an in-process HTTP fixture for reads.
     with closing(sqlite3.connect(data_directory / "accounts.sqlite3")) as fixture_db:
         fixture_db.executescript("""
@@ -238,26 +242,29 @@ def check_reputation_award_cli(browser, published, work, data_directory):
         )
         expect(result.returncode, expected_status, "local reputation operator command")
 
-    def check_local_points(points, stars):
+    def check_ledger(expected):
+        with closing(sqlite3.connect(data_directory / "accounts.sqlite3")) as db:
+            total, = db.execute("""
+                SELECT COALESCE(SUM(a.points), 0) FROM members m
+                LEFT JOIN reputation_awards a ON a.member_id = m.id WHERE m.email = ?
+                """, (OTHER_EMAIL,)).fetchone()
+        expect(total, expected, "legacy award ledger")
         account = browser.request("/account")
         expect(account.status, 200, "account reputation readback")
-        expect([element.text for element in account.page.select("#reputation-local")], [points], "local QP")
-        expect([element.text for element in account.page.select(".account-reputation-count", inside="#reputation-rank")],
-               [str(stars)], "local reputation number")
-        expect(len(account.page.select(".reputation-star", inside="#reputation-rank")), 1,
-               "one reputation mark even when the score is zero")
+        expect([el.text for el in account.page.select(".news-reputation-value", inside="#news-reputation")],
+               ["0"], "legacy awards never award News Reputation")
 
     initial = {"eventId": "fixture-grant", "email": OTHER_EMAIL, "points": 5, "reason": "Fixture review"}
     penalty = {"eventId": "fixture-penalty", "email": OTHER_EMAIL, "points": -8, "reason": "Fixture correction"}
-    check_local_points("0", 2)
+    check_ledger(0)
     award([initial])
-    check_local_points("+5", 5)
+    check_ledger(5)
     award([initial])
-    check_local_points("+5", 5)
+    check_ledger(5)
     award([{**initial, "points": 7}], expected_status=1)
-    check_local_points("+5", 5)
+    check_ledger(5)
     award([penalty])
-    check_local_points("-3", 0)
+    check_ledger(-3)
 
 
 def choose_distinct_nicknames(other, third):
@@ -435,6 +442,10 @@ def run(published):
                                if not key.startswith("Authentication__Yandex__")}
         with closing(sqlite3.connect(data / "accounts.sqlite3")) as fixture_db:
             founder_id, = fixture_db.execute("SELECT id FROM members WHERE email = ?", (OTHER_EMAIL,)).fetchone()
+            second_founder_id, = fixture_db.execute("SELECT id FROM members WHERE email = ?", (EMAIL,)).fetchone()
+            fixture_db.executemany("INSERT INTO member_statuses(member_id, status) VALUES (?, 'Founder')",
+                                   [(founder_id,), (second_founder_id,)])
+            fixture_db.commit()
         yandex_unconfigured["Reputation__FounderMemberId"] = founder_id
         with site_url(args, extra_environment=yandex_unconfigured, data_directory=data) as base:
             retained = BrowserSession(base, other_session).request("/account")
@@ -443,21 +454,31 @@ def run(published):
             expect(OTHER_EMAIL in main_page_text(retained), True, "member persists across processes")
             expect(forum_profiles(retained, private_shortcut=True), [COMMUNITY_HANDLE], "bookmark survives restart")
             expect(forum_profiles(retained), [LATE_COMMUNITY_HANDLE], "verified forum link survives restart")
-            expect([element.text for element in retained.page.select("#reputation-local")],
-                   ["-3"], "CLI awards and penalties survive restart")
-            expect([element.text for element in retained.page.select(".account-reputation-count", inside="#reputation-rank")],
-                   ["117"], "configured founder reputation")
-            expect(len(retained.page.select(".reputation-star", inside="#reputation-rank")), 1,
-                   "the founder sees one reputation mark")
+            expect([el.text for el in retained.page.select(".news-reputation-value", inside="#news-reputation")],
+                   ["0"], "zero founder News Reputation after restart")
+            expect([el.text for el in retained.page.select(".founder-badge-value", inside="#founder-badge")],
+                   ["7"], "configured founder distinction")
+            expect(len(retained.page.select(".reputation-star", inside="#founder-badge")), 5,
+                   "five decorative stars accompany the founder badge")
             expect_nickname_in_navigation(BrowserSession(base, other_session), other_name)
             public_url = retained.page.select(".member-link", inside=".utility-nav")[0].attrs["href"]
             public = BrowserSession(base).request(public_url)
             expect(public.status, 200, "a guest can open the founder profile directly")
             expect([heading.text for heading in public.page.select("h1", inside="#main-content")], [other_name],
                    "public founder name")
-            expect([count.text for count in public.page.select(".hero-profile-reputation-count")], ["117"],
-                   "public founder Reputation")
+            expect([el.text for el in public.page.select(".news-reputation-value", inside="#news-reputation")],
+                   ["0"], "public News Reputation stays zero")
+            expect([el.text for el in public.page.select(".founder-badge-value", inside="#founder-badge")],
+                   ["7"], "public founder distinction")
+            expect(len(public.page.select(".reputation-star", inside="#founder-badge")), 5, "five public founder stars")
             expect(OTHER_EMAIL in main_page_text(public), False, "a public profile never exposes the verified email")
+            expect([el.text for el in public.page.select("#member-status")], ["Founder"],
+                   "the badge holder has the persisted Founder status")
+            second_founder = BrowserSession(base).request(f"/u/hero/{COMMUNITY_HANDLE}")
+            expect([el.text for el in second_founder.page.select("#member-status")], ["Founder"],
+                   "a second independently assigned Founder is displayed after restart")
+            expect(second_founder.page.select("#founder-badge"), [],
+                   "another Founder does not receive the special numeric badge")
             check_yandex_email_fallback(base, mail)
 
 

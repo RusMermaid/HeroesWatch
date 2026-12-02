@@ -5,19 +5,24 @@ using Microsoft.Data.Sqlite;
 
 namespace HeroesWatch.Web.Accounts;
 
-public sealed record PublicHeroProfile(string Handle, string DisplayName, int Reputation);
+public sealed record PublicHeroProfile(string Handle, string DisplayName, string? VerifiedForumHandle,
+    ForumReputationSnapshot? ForumReading, MemberStatus Status, bool HasFounderBadge)
+{
+    public int NewsReputation => AccountStore.InitialNewsReputation;
+    public string StatusLabel => MemberStatusNames.Label(Status);
+}
 
 public sealed partial class AccountStore
 {
     private const string PublicProfileColumns = """
         SELECT p.canonical_handle, COALESCE(p.display_name, 'Hero ' || UPPER(SUBSTR(p.fallback_handle, 6))),
-            COALESCE(p.member_id = $founder, 0),
-            (SELECT COALESCE(SUM(points), 0) FROM reputation_awards WHERE member_id = p.member_id),
-            f.red_stars
+            COALESCE(p.member_id = $founder, 0), COALESCE(s.status, 'Member'),
+            r.handle, f.quality_points, f.red_stars, f.captured_at
         FROM member_public_profiles AS p
-        LEFT JOIN member_forum_reputation AS f ON f.member_id = p.member_id AND f.captured_at IS NOT NULL
-            AND EXISTS (SELECT 1 FROM community_roster AS r WHERE r.claimed_member_id = p.member_id
-                AND r.handle = f.followed_handle COLLATE hw_forum_handle)
+        LEFT JOIN member_statuses AS s ON s.member_id = p.member_id
+        LEFT JOIN community_roster AS r ON r.claimed_member_id = p.member_id
+        LEFT JOIN member_forum_reputation AS f ON f.member_id = p.member_id
+            AND r.handle = f.followed_handle COLLATE hw_forum_handle
         """;
 
     private static void MigratePublicProfiles(SqliteConnection connection, SqliteTransaction transaction)
@@ -78,14 +83,21 @@ public sealed partial class AccountStore
         var lookup = byMember ? " WHERE p.member_id = $key;" :
             " JOIN member_public_handles AS h ON h.member_id = p.member_id WHERE h.handle_key = $key;";
         using var connection = Open();
-        using var query = Command(connection, null, PublicProfileColumns + lookup, ("$key", key), ("$founder", founderMemberId));
+        using var query = Command(connection, null, PublicProfileColumns + lookup,
+            ("$key", key), ("$founder", founderMemberId));
         using var reader = query.ExecuteReader();
         if (!reader.Read())
             return null;
 
-        var forumStars = reader.IsDBNull(4) ? (int?)null : reader.GetInt32(4);
-        var reputation = MemberReputation.CalculateStars(reader.GetInt64(3), forumStars, reader.GetBoolean(2));
-        return new PublicHeroProfile(reader.GetString(0), reader.GetString(1), reputation);
+        var hasFounderBadge = reader.GetBoolean(2);
+        var status = MemberStatusNames.Parse(reader.GetString(3));
+        var verifiedHandle = reader.IsDBNull(4) ? null : reader.GetString(4);
+        if (!CanImportForumReputation(verifiedHandle))
+            verifiedHandle = null;
+
+        var forumReading = verifiedHandle is null ? null : ReadForumSnapshot(reader, 5, verifiedHandle);
+        return new PublicHeroProfile(reader.GetString(0), reader.GetString(1), verifiedHandle, forumReading,
+            status, hasFounderBadge);
     }
 
     private static void CreatePublicProfile(SqliteConnection connection, SqliteTransaction transaction,
