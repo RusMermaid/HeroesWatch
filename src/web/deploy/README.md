@@ -20,6 +20,28 @@ The unit reads the optional root-owned file `/etc/heroeswatch/accounts.env` (mod
 
 Set optional `Accounts__Mail__DailyCodeLimit` to the number of sign-in and account-link codes the site can attempt per rolling day (10 to 5760). Use the mail allowance after reserving headroom for account security notices and any other traffic using the same relay. The site counts five-minute aggregate buckets without addresses. It reserves at least 25% of the daily limit for previously verified browsers and signed-in verification, including at least 10% reserved for signed-in verification alone. The oldest partial bucket counts in full. The setting starts tracking daily use when enabled. Earlier messages still count against the relay’s own allowance.
 
+### Mail delivery and DMARC reporting
+
+Incoming mail for `heroeswatch.net` goes to Spacemail. The mailbox for aggregate DMARC reports is `dmarc@heroeswatch.net`. The website sends sign-in codes and account security notices through Resend using `accounts.heroeswatch.net`. The reporting mailbox and the website SMTP relay have separate credentials.
+
+In Spaceship Advanced DNS for `heroeswatch.net`, add one TXT record at `_dmarc` and one at `_dmarc.accounts`. Use this value for both during monitoring.
+
+```text
+v=DMARC1; p=none; rua=mailto:dmarc@heroeswatch.net
+```
+
+Check each hostname on every authoritative nameserver after saving the records.
+
+```sh
+for server in $(dig +short NS heroeswatch.net); do
+    for host in _dmarc.heroeswatch.net _dmarc.accounts.heroeswatch.net; do
+        dig @"$server" "$host" TXT +norecurse +noall +comments +answer
+    done
+done
+```
+
+Each answer should contain one DMARC policy pointing to the reporting mailbox. Before enabling enforcement, review the aggregate reports and a receiving mailbox’s `Authentication-Results` for mail from each service. A DMARC pass requires either a passing DKIM signing domain or a passing SPF envelope domain aligned with the visible From domain.
+
 ### Import an approved Heroes Community roster
 
 Use entries supplied or approved by Heroes Community moderators with each member's consent to automatic profile linking. The input is a UTF-8 JSON array such as `[{"email":"member@example.invalid","handle":"ExampleMember"}]`. Each row accepts exactly these two strings. The importer supports up to 4 MiB and 20,000 entries per run.
