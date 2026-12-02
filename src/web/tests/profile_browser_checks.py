@@ -14,7 +14,7 @@ from smtp_fixture import smtp_fixture
 
 
 DJ_PROFILE = "/u/hero/Dj"
-DJ_FORUM_PROFILE = "http://heroescommunity.com/member.php3?action=viewprofile&UserName=Dj"
+DJ_FORUM_PROFILE = "https://heroescommunity.com/member.php3?action=viewprofile&UserName=Dj"
 
 
 def sign_in(page, base_url, mail, address):
@@ -100,7 +100,7 @@ def check_profiles(browser, args):
                     with closing(sqlite3.connect(data / "accounts.sqlite3")) as fixture_db, fixture_db:
                         updated = fixture_db.execute("""
                             UPDATE member_forum_reputation
-                            SET quality_points = 4, red_stars = 3, captured_at = ?
+                            SET quality_points = 4, red_stars = 3, captured_at = ?, authenticated_source = 1
                             WHERE followed_handle = 'Dj' AND member_id = (
                                 SELECT claimed_member_id FROM community_roster WHERE email = ?
                             )

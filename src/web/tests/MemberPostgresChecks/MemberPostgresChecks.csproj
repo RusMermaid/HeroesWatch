@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../HeroesWatch.Web.csproj" />
+    <Compile Include="../ReputationChecks/EmailRequesterChecks.cs" Link="EmailRequesterChecks.cs" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" />
   </ItemGroup>
 </Project>

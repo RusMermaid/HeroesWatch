@@ -16,6 +16,7 @@ from queue import Queue
 SMTP_USER = b"heroeswatch-fixture"
 SMTP_PASSWORD = b"loopback-test-only"
 SMTP_SENDER = "login@example.test"
+NOTICE_SUBJECT = "A sign-in method was added to your Heroes Watch account"
 
 
 class SmtpConnection(socketserver.BaseRequestHandler):
@@ -68,14 +69,14 @@ class SmtpConnection(socketserver.BaseRequestHandler):
                     text_part = message.get_body(preferencelist=("plain",))
                     assert text_part is not None
                     text = text_part.get_content()
-                    assert re.search(r"expires in (?:5|five) minutes", text, re.IGNORECASE), (
-                        "Sign-in email must state its five-minute expiry."
-                    )
-                    hits = re.findall(r"\b[0-9]{8}\b", text)
-                    assert len(hits) == 1
-                    self.server.codes.put((recipient, hits[0]))
+                    if str(message["Subject"]) == NOTICE_SUBJECT:
+                        accepted = self.server.capture_notice(recipient, str(message["Message-ID"]), text)
+                        status = b"250 Captured\r\n" if accepted else b"451 Fixture notice retry\r\n"
+                    else:
+                        self.server.capture_code(recipient, text)
+                        status = b"250 Captured\r\n"
                     recipient = None
-                    stream.write(b"250 Captured\r\n")
+                    stream.write(status)
                 elif command == b"RSET":
                     recipient = None
                     stream.write(b"250 Reset\r\n")
@@ -94,10 +95,41 @@ class SmtpConnection(socketserver.BaseRequestHandler):
 class SmtpServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
-    def __init__(self, tls):
+    def __init__(self, tls, mirrors, refuse_notice_once):
         self.tls = tls
         self.codes = Queue()
+        self.notices = Queue()
+        self.mirrors = mirrors
+        self.refuse_notice_once = refuse_notice_once
+        self.notice_lock = threading.Lock()
         super().__init__(("127.0.0.1", 0), SmtpConnection)
+
+    def capture_code(self, recipient, text):
+        assert re.search(r"expires in (?:5|five) minutes", text, re.IGNORECASE), (
+            "Sign-in email must state its five-minute expiry."
+        )
+        hits = re.findall(r"\b[0-9]{8}\b", text)
+        assert len(hits) == 1
+        if recipient in self.mirrors:
+            # The in-process ASP.NET fixture reads only its own disposable mailbox.
+            path = self.mirrors[recipient]
+            path.write_text(hits[0], encoding="ascii")
+            path.chmod(0o600)
+        else:
+            self.codes.put((recipient, hits[0]))
+
+    def capture_notice(self, recipient, message_id, text):
+        with self.notice_lock:
+            accepted = recipient != self.refuse_notice_once
+            if not accepted:
+                self.refuse_notice_once = None
+        self.notices.put((recipient, message_id, text, accepted))
+        return accepted
+
+    def read_notice(self, expected_recipient):
+        recipient, message_id, text, accepted = self.notices.get(timeout=13)
+        assert recipient == expected_recipient
+        return message_id, text, accepted
 
     def read_code(self, expected_recipient):
         result = self.codes.get(timeout=10)
@@ -109,7 +141,7 @@ class SmtpServer(socketserver.ThreadingTCPServer):
 
 
 @contextmanager
-def smtp_fixture(directory):
+def smtp_fixture(directory, *, mirrors=None, refuse_notice_once=None):
     certificate = directory / "smtp-cert.pem"
     key = directory / "smtp-key.pem"
     subprocess.run([
@@ -120,7 +152,7 @@ def smtp_fixture(directory):
     os.chmod(key, 0o600)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(certificate, key)
-    with SmtpServer(tls) as server:
+    with SmtpServer(tls, mirrors or {}, refuse_notice_once) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

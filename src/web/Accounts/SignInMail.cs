@@ -33,16 +33,55 @@ public sealed class SignInMail
         !string.IsNullOrWhiteSpace(username) &&
         !string.IsNullOrWhiteSpace(password);
 
-    public async Task<bool> TrySendCodeAsync(
+    public Task<bool> TrySendCodeAsync(
         string recipient,
         string code,
         CancellationToken cancellationToken = default)
     {
+        if (!IsCode(code))
+            return Task.FromResult(false);
+
+        return TrySendAsync(recipient, "Your Heroes Watch sign-in code", $"""
+            Your Heroes Watch sign-in code is {code}.
+
+            Enter it in the browser where you requested it. It expires in {SignInLifetime.Minutes} minutes, or sooner if a Google or Yandex sign-in is already in progress.
+            If you did not request this code, you can ignore this email.
+            """, cancellationToken);
+    }
+
+    internal Task<bool> TrySendLinkCodeAsync(string recipient, string provider, string code,
+        CancellationToken cancellationToken = default)
+    {
+        if (ProviderName(provider) is not { } name || !IsCode(code))
+            return Task.FromResult(false);
+
+        return TrySendAsync(recipient, "Your Heroes Watch code for adding a sign-in method", $"""
+            Your Heroes Watch code to add {name} as a sign-in method is {code}.
+
+            Enter it only in Heroes Watch Account settings in the browser where you requested it. It expires in {SignInLifetime.Minutes} minutes.
+            If you did not request this change, you can ignore this email.
+            """, cancellationToken);
+    }
+
+    internal Task<bool> TrySendProviderLinkedAsync(string recipient, string provider, string eventId,
+        CancellationToken cancellationToken)
+    {
+        if (ProviderName(provider) is not { } name || !Guid.TryParseExact(eventId, "N", out var eventKey))
+            return Task.FromResult(false);
+
+        return TrySendAsync(recipient, "A sign-in method was added to your Heroes Watch account", $"""
+            {name} was added as a sign-in method for your Heroes Watch account.
+
+            If you did not make this change, open Heroes Watch directly and contact the site operator.
+            """, cancellationToken, eventKey.ToString("N"));
+    }
+
+    private async Task<bool> TrySendAsync(string recipient, string subject, string body, CancellationToken cancellationToken,
+        string? notificationId = null)
+    {
         var recipientAddress = ParseAddress(recipient);
-        if (!IsConfigured || recipientAddress is null || code.Length != 8 || !code.All(char.IsAsciiDigit))
-        {
+        if (!IsConfigured || recipientAddress is null)
             return false;
-        }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(SubmissionTimeout);
@@ -54,14 +93,16 @@ public sealed class SignInMail
         };
         using var message = new MailMessage(new MailAddress(sender!.Address, "Heroes Watch"), recipientAddress)
         {
-            Subject = "Your Heroes Watch sign-in code",
-            Body = $"""
-                Your Heroes Watch sign-in code is {code}.
-
-                Enter it in the browser where you requested it. It expires in {SignInLifetime.Minutes} minutes, or sooner if a Google or Yandex sign-in is already in progress.
-                If you did not request this code, you can ignore this email.
-                """
+            Subject = subject,
+            Body = body
         };
+        if (notificationId is not null)
+        {
+            message.Headers["Message-ID"] = $"<heroeswatch-provider-{notificationId}@{sender.Host}>";
+            // Resend additionally deduplicates an accepted retry when its first acknowledgement was lost.
+            if (host.TrimEnd('.').Equals("smtp.resend.com", StringComparison.OrdinalIgnoreCase))
+                message.Headers["Resend-Idempotency-Key"] = $"provider-linked/{notificationId}";
+        }
 
         try
         {
@@ -74,17 +115,26 @@ public sealed class SignInMail
         }
         catch (OperationCanceledException)
         {
-            logger.LogWarning("The Heroes Watch sign-in email submission timed out.");
+            logger.LogWarning("The Heroes Watch email submission timed out.");
             return false;
         }
         catch (SmtpException error)
         {
             // Providers can include the recipient, SMTP credentials or message text in an error.
-            logger.LogWarning("The Heroes Watch sign-in email submission failed with SMTP status {Status}.",
+            logger.LogWarning("The Heroes Watch email submission failed with SMTP status {Status}.",
                 error.StatusCode);
             return false;
         }
     }
+
+    private static bool IsCode(string code) => code is { Length: 8 } && code.All(char.IsAsciiDigit);
+
+    private static string? ProviderName(string provider) => provider switch
+    {
+        "Google" => "Google",
+        "Yandex" => "Yandex ID",
+        _ => null
+    };
 
     private static int ReadPort(string? value)
     {

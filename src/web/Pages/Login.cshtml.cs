@@ -8,7 +8,8 @@ namespace HeroesWatch.Web.Pages;
 
 [AllowAnonymous]
 [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
-public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSignIn external, MemberSession session) : PageModel
+public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSignIn external, MemberSession session,
+    EmailRequester requester) : PageModel
 {
     [BindProperty] public string? Email { get; set; }
     [BindProperty] public string? Code { get; set; }
@@ -28,6 +29,8 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             return RedirectToPage("/Account", new { status = error == "external" ? "provider-error" : null });
         }
+        if (EmailEnabled)
+            requester.Start(HttpContext);
         var message = error == "external" ? "The provider could not complete sign-in. Please try again." : null;
         return Show(session.ReadFlow(HttpContext), message);
     }
@@ -68,7 +71,9 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             return Show(flow, "Please wait a minute before requesting another code.");
         }
-        var challenge = store.StartEmailChallenge(address, flow?.Subject is null ? null : flow.ExpiresAt);
+        var challenge = store.StartEmailChallenge(address, requester.Start(HttpContext),
+            pendingDeadline: flow?.Subject is null ? null : flow.ExpiresAt,
+            returningMemberId: requester.ReturningMemberId(HttpContext));
         if (challenge is null)
         {
             return Show(flow, "A new code is unavailable right now. Please wait before trying again.");
@@ -112,18 +117,28 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             return Show(flow, "Enter the eight digits from the email.");
         }
-        var member = store.ConsumeEmailChallenge(flow.Token, code);
+        ExternalLoginResult? binding = null;
+        Member? member;
+        if (flow.Subject is not null)
+        {
+            if (flow.Provider is null || flow.Email is null)
+                return ProviderFailure();
+            binding = store.CompleteExternalMailboxSignIn(flow.Token, code, flow.Email, flow.Provider, flow.Subject);
+            member = binding?.Member;
+        }
+        else
+        {
+            member = store.ConsumeEmailChallenge(flow.Token, code);
+        }
         if (member is null || AccountStore.NormalizeEmail(member.Email) != AccountStore.NormalizeEmail(flow.Email))
         {
             return Show(flow, "This code is incorrect or has expired. You can request a new code.");
         }
 
         string? status = null;
-        if (flow.Provider is not null && flow.Subject is not null)
+        if (binding is not null)
         {
-            var link = store.SignInExternal(flow.Provider, flow.Subject, member.Email,
-                emailIsTrusted: false, currentMemberId: member.Id);
-            if (link.Status == ExternalLoginStatus.Linked)
+            if (binding.Status == ExternalLoginStatus.Linked)
             {
                 TempData[MemberSession.NoticeKey] = "provider-linked";
             }
@@ -164,12 +179,12 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
 
         if (MemberSession.IsLink(result.Properties))
         {
-            if (!MemberSession.IsLinkOwner(User, result.Properties))
+            if (!MemberSession.IsLinkOwner(User, result.Properties) || flow.LinkGrant is not { } grant ||
+                MemberSession.MemberId(User) is not { } localId || MemberSession.SessionId(User) is not { } sessionId)
             {
                 return ProviderFailure();
             }
-            var linked = store.SignInExternal(identity.Provider, identity.Subject, identity.Email,
-                identity.EmailIsAuthoritative, MemberSession.MemberId(User));
+            var linked = store.LinkExternalForSession(localId, sessionId, grant, identity.Provider, identity.Subject);
             if (linked.Status == ExternalLoginStatus.Linked)
             {
                 TempData[MemberSession.NoticeKey] = "provider-linked";

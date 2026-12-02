@@ -11,7 +11,8 @@ internal sealed record Options(string Operation, string SqlitePath, string Postg
     internal static Options Parse(string[] args)
     {
         const string usage = "Usage: MemberMigration import|verify|export --sqlite ABSOLUTE_PATH " +
-            "--postgres-file ABSOLUTE_PATH [--check-member PUBLIC_HANDLE=STATUS ...]";
+            "--postgres-file ABSOLUTE_PATH [--check-member PUBLIC_HANDLE=STATUS ...]\n" +
+            "       MemberMigration check-schema --postgres-file ABSOLUTE_PATH";
         if (args.Length < 5 || args.Length % 2 != 1 || args[0] is not ("import" or "verify" or "export"))
             throw new MigrationException(usage);
         string? sqlite = null, postgres = null;
@@ -50,6 +51,15 @@ internal static class Program
     {
         try
         {
+            if (args is ["check-schema", "--postgres-file", var file] && Path.IsPathFullyQualified(file))
+            {
+                using var target = Files.OpenPostgres(Path.GetFullPath(file));
+                using var transaction = target.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
+                Validation.CheckPostgres(target, transaction);
+                transaction.Commit();
+                Console.WriteLine("Verified PostgreSQL v2 member schema and migrator scope.");
+                return 0;
+            }
             var options = Options.Parse(args);
             using var pg = Files.OpenPostgres(options.PostgresFile);
             if (options.Operation == "export")

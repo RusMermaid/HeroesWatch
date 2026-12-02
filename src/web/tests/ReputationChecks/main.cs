@@ -1,3 +1,4 @@
+using HeroesWatch.SecurityChecks;
 using HeroesWatch.Web.Accounts;
 using Microsoft.Data.Sqlite;
 
@@ -15,10 +16,24 @@ internal static class Program
         try
         {
             PrivatePathChecks.Run(Path.Combine(root.FullName, "private-paths"));
+            ProviderSelectionChecks.Run(Path.Combine(root.FullName, "provider-selection"));
             await AuthPrivacyChecks.RunAsync(Path.Combine(root.FullName, "auth-privacy"));
             await ReaderChecks.RunAsync();
             await StoreChecks.RunAsync(Path.Combine(root.FullName, "store"));
             await AccountChecks.RunAsync(Path.Combine(root.FullName, "account"));
+            await SessionSecurityChecks.RunAsync(Path.Combine(root.FullName, "sessions"));
+            var requests = Path.Combine(root.FullName, "email-requester");
+            var requestClock = new FixtureClock();
+            var requestStore = new AccountStore(requests, requestClock, dailyEmailCodeLimit: EmailRequesterChecks.DailyFixtureLimit);
+            requestStore.Initialize();
+            using var requestDatabase = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(requests, "accounts.sqlite3"),
+                ForeignKeys = true
+            }.ToString());
+            requestDatabase.Open();
+            EmailRequesterChecks.RunStore(requestStore, requestDatabase, requestClock);
+            EmailRequesterChecks.RunBrowser(requests);
         }
         finally
         {

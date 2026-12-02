@@ -11,14 +11,14 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace HeroesWatch.Web.Accounts;
 
 internal sealed record AccountFlow(string? Nonce = null, string? Provider = null,
-    string? Subject = null, string? Email = null, string? Token = null)
+    string? Subject = null, string? Email = null, string? Token = null, string? LinkGrant = null)
 {
     internal DateTimeOffset ExpiresAt { get; init; }
     [JsonIgnore] internal string? Reference { get; init; }
     public override string ToString() => nameof(AccountFlow);
 }
 
-public sealed class MemberSession : IDisposable
+public sealed partial class MemberSession : IDisposable
 {
     internal const string NoticeKey = "HeroesWatch.AccountNotice";
     private const string SessionClaim = "hw:sid";
@@ -125,7 +125,8 @@ public sealed class MemberSession : IDisposable
         }
         try
         {
-            var purpose = flow.Nonce is not null ? SignInHandoffs.ProviderStart : SignInHandoffs.Flow;
+            var purpose = flow.Nonce is not null && flow.LinkGrant is null
+                ? SignInHandoffs.ProviderStart : SignInHandoffs.Flow;
             var key = handoffs.Save(purpose, flow, expiry, admittedProvider ?? previous);
             if (key is null)
                 return null;
@@ -204,11 +205,21 @@ public sealed class MemberSession : IDisposable
     internal void MarkRequest(HttpContext context) =>
         context.Response.Cookies.Append(CookieName(context, "MailWait"), "1", CookieSettings(context, TimeSpan.FromMinutes(1)));
 
-    internal IActionResult ChallengeProvider(HttpContext context, ExternalProvider provider, bool link)
+    internal IActionResult ChallengeProvider(HttpContext context, ExternalProvider provider, bool link,
+        string? grant = null, DateTimeOffset? proofDeadline = null)
     {
         var nonce = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         var issued = DateTimeOffset.FromUnixTimeSeconds(time.GetUtcNow().ToUnixTimeSeconds());
         var expiry = issued + SignInLifetime.Duration;
+        if (link)
+        {
+            if (string.IsNullOrEmpty(grant) || proofDeadline is not { } deadline || deadline <= time.GetUtcNow() ||
+                context.User.Identity?.IsAuthenticated != true || MemberId(context.User) is null ||
+                SessionId(context.User) is null)
+                return new LocalRedirectResult("/account?status=link-code-expired");
+            if (deadline < expiry)
+                expiry = deadline;
+        }
         var properties = new AuthenticationProperties
         {
             RedirectUri = "/login?handler=ExternalComplete",
@@ -223,7 +234,7 @@ public sealed class MemberSession : IDisposable
             properties.Items[SessionProperty] = context.User.FindFirstValue(SessionClaim);
         }
         var previous = ReadFlow(context);
-        if (!SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme), expiry, previous))
+        if (!SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme, LinkGrant: link ? grant : null), expiry, previous))
             return new LocalRedirectResult(link ? "/account?status=provider-error" : "/login?error=external");
         if (previous?.Token is { } token)
             store.CancelEmailChallenge(token);
@@ -246,28 +257,115 @@ public sealed class MemberSession : IDisposable
                properties.Items.TryGetValue(SessionProperty, out var session) && session == sessionId;
     }
 
-    internal static Task SignInAsync(HttpContext context, Member member)
+    private const string RegistryProperty = "hw:registry";
+    private static readonly object RevokedSessionKey = new();
+
+    internal static string? SessionId(ClaimsPrincipal user) => user.FindFirstValue(SessionClaim);
+
+    internal static async Task SignInAsync(HttpContext context, Member member)
     {
-        var identity = new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.NameIdentifier, member.Id),
-                new Claim(SessionClaim, WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32)))
-            ],
-            CookieAuthenticationDefaults.AuthenticationScheme);
-        return context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
-            new ClaimsPrincipal(identity), new AuthenticationProperties { IsPersistent = true });
+        var store = context.RequestServices.GetRequiredService<AccountStore>();
+        var session = store.CreateMemberSession(member.Id);
+        var properties = new AuthenticationProperties
+        {
+            IsPersistent = true,
+            AllowRefresh = false,
+            IssuedUtc = session.IssuedAt,
+            ExpiresUtc = session.ExpiresAt
+        };
+        properties.Items[RegistryProperty] = "1";
+        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme,
+            SessionPrincipal(member.Id, session.Token), properties);
+        context.RequestServices.GetService<EmailRequester>()?.MarkReturningMember(context, member.Id);
+    }
+
+    private static ClaimsPrincipal SessionPrincipal(string memberId, string token) => new(new ClaimsIdentity(
+        [new Claim(ClaimTypes.NameIdentifier, memberId), new Claim(SessionClaim, token)],
+        CookieAuthenticationDefaults.AuthenticationScheme));
+
+    internal static void RevokeCurrent(HttpContext context)
+    {
+        if (context.User.Identity?.AuthenticationType != CookieAuthenticationDefaults.AuthenticationScheme ||
+            MemberId(context.User) is not { } memberId || SessionId(context.User) is not { } sessionId ||
+            context.Items.ContainsKey(RevokedSessionKey))
+            return;
+
+        context.RequestServices.GetRequiredService<AccountStore>().RevokeMemberSession(memberId, sessionId);
+        context.Items[RevokedSessionKey] = true;
+    }
+
+    internal static void ConfigureCookie(CookieAuthenticationOptions options, bool development)
+    {
+        options.Cookie.Name = development ? "HeroesWatch.Development.Session" : "__Host-HeroesWatch.Session";
+        options.Cookie.Path = "/";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.IsEssential = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = development ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
+        options.LoginPath = "/login";
+        options.AccessDeniedPath = "/login";
+        options.ExpireTimeSpan = AccountStore.SessionIdleLifetime;
+        // The registry determines the exact renewal deadline, including the original absolute cap.
+        options.SlidingExpiration = false;
+        options.Events.OnValidatePrincipal = ValidateRegisteredSessionAsync;
+        options.Events.OnSigningOut = context =>
+        {
+            RevokeCurrent(context.HttpContext);
+            return Task.CompletedTask;
+        };
+    }
+
+    private static async Task ValidateRegisteredSessionAsync(CookieValidatePrincipalContext context)
+    {
+        var properties = context.Properties;
+        var marked = properties.Items.TryGetValue(RegistryProperty, out var version);
+        var clock = context.Options.TimeProvider!;
+        var now = clock.GetUtcNow();
+        DateTimeOffset? deadline = null;
+        if (context.Principal is { } principal && MemberId(principal) is { } memberId &&
+            SessionId(principal) is { } sessionId && (!marked || version == "1") &&
+            properties.IssuedUtc is { } issued && issued <= now &&
+            properties.ExpiresUtc is { } expires && expires > now && expires - issued <= AccountStore.SessionIdleLifetime)
+        {
+            var store = context.HttpContext.RequestServices.GetRequiredService<AccountStore>();
+            deadline = store.ValidateMemberSession(memberId, sessionId, marked ? null : issued);
+        }
+        // Validation can cross a whole second while opening the database or waiting on a row.
+        // Stamp the renewed ticket after that read, using the same precision as its stored deadline.
+        var validatedAt = DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().ToUnixTimeSeconds());
+        if (deadline is null || deadline <= validatedAt)
+        {
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(context.Scheme.Name);
+            return;
+        }
+
+        var idleDeadline = validatedAt + AccountStore.SessionIdleLifetime;
+        if (deadline > idleDeadline)
+            deadline = idleDeadline;
+        MinimizeSessionClaims(context);
+        if (marked && !context.ShouldRenew && properties.ExpiresUtc == deadline)
+            return;
+        // CookieAuthenticationHandler's automatic refresh re-applies the old ticket length at
+        // completion. Issue the exact store deadline so a delayed response cannot extend the cap.
+        context.ShouldRenew = false;
+        properties.Items[RegistryProperty] = "1";
+        properties.IsPersistent = true;
+        properties.AllowRefresh = false;
+        properties.IssuedUtc = validatedAt;
+        properties.ExpiresUtc = deadline;
+        await context.HttpContext.SignInAsync(context.Scheme.Name, context.Principal!, properties);
     }
 
     internal static void MinimizeSessionClaims(CookieValidatePrincipalContext context)
     {
-        if (context.Principal?.Claims.Any(c => c.Type is ClaimTypes.Name or ClaimTypes.Email) != true)
+        if (context.Principal is not { } principal || MemberId(principal) is not { } id ||
+            SessionId(principal) is not { } token || (principal.Identities.Count() == 1 &&
+            principal.Identity?.AuthenticationType == CookieAuthenticationDefaults.AuthenticationScheme &&
+            principal.Claims.Count() == 2))
             return;
-        // Preserve existing signed-in sessions while renewing pre-upgrade tickets without the email copies.
-        var principal = context.Principal.Clone();
-        foreach (var identity in principal.Identities)
-            foreach (var claim in identity.Claims.Where(c => c.Type is ClaimTypes.Name or ClaimTypes.Email).ToArray())
-                identity.RemoveClaim(claim);
-        context.ReplacePrincipal(principal);
+        // Rebuild legacy tickets using the same minimal claim allowlist as new sessions.
+        context.ReplacePrincipal(SessionPrincipal(id, token));
         context.ShouldRenew = true;
     }
 

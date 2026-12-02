@@ -50,7 +50,19 @@ internal static class StoreChecks
         {
             previous.Open();
             using var version = previous.CreateCommand();
-            version.CommandText = "DROP TABLE member_statuses; PRAGMA user_version = 3;";
+            version.CommandText = """
+                DROP TABLE member_security_notifications;
+                DROP TABLE member_sessions;
+                DROP TABLE member_forum_public_privacy;
+                DROP TABLE email_daily_admission;
+                DROP INDEX email_issuance_by_requester;
+                DROP INDEX email_challenges_by_expiry;
+                ALTER TABLE email_issuance DROP COLUMN requester_key;
+                ALTER TABLE email_issuance DROP COLUMN admission_tier;
+                ALTER TABLE member_forum_reputation DROP COLUMN authenticated_source;
+                DROP TABLE member_statuses;
+                PRAGMA user_version = 3;
+                """;
             version.ExecuteNonQuery();
         }
         var restarted = new AccountStore(directory, clock);
@@ -95,10 +107,11 @@ internal static class StoreChecks
         Expect(renamed is { Handle: "MeadowGuide" } && store.GetPublicProfileByHandle(generated.Handle) == renamed,
             "The generated URL and old vanity spelling resolve to the new canonical name.");
         var secondGenerated = store.GetPublicProfileForMember(second.Id)!;
-        Expect(store.SetNickname(second.Id, "HarbourGuide") == NicknameResult.Saved, "The old display name can be reused.");
+        Expect(store.SetNickname(second.Id, "HarbourGuide") == NicknameResult.ReservedPublicAddress,
+            "A previously owned public name cannot become another member's display name.");
         Expect(store.GetPublicProfileByHandle("HarbourGuide") == renamed &&
-            store.GetPublicProfileForMember(second.Id) == (secondGenerated with { DisplayName = "HarbourGuide" }),
-            "Reusing a display name retains the second member's safe URL and cannot take over the original.");
+            store.GetPublicProfileForMember(second.Id) == secondGenerated,
+            "Refusing the reserved name preserves both profiles and the original owner's permanent URL.");
         Expect(store.SetNickname(original.Id, "lookout@example.test") == NicknameResult.Saved &&
             store.GetPublicProfileForMember(original.Id) == generated && store.GetPublicProfileByHandle("lookout@example.test") is null,
             "An email-shaped nickname cannot leak through public names, handles or aliases.");

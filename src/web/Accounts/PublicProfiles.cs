@@ -14,14 +14,17 @@ public sealed record PublicHeroProfile(string Handle, string DisplayName, string
 
 public sealed partial class AccountStore
 {
+    private const int MaxCustomPublicHandles = 5;
     private const string PublicProfileColumns = """
         SELECT p.canonical_handle, COALESCE(p.display_name, 'Hero ' || UPPER(SUBSTR(p.fallback_handle, 6))),
             COALESCE(p.member_id = @founder, FALSE), COALESCE(s.status, 'Member'),
             r.handle, f.followed_handle, f.quality_points, f.red_stars, f.captured_at
         FROM member_public_profiles AS p
         LEFT JOIN member_statuses AS s ON s.member_id = p.member_id
-        LEFT JOIN community_roster AS r ON r.claimed_member_id = p.member_id
+        LEFT JOIN member_forum_public_privacy AS privacy ON privacy.member_id = p.member_id
+        LEFT JOIN community_roster AS r ON r.claimed_member_id = p.member_id AND privacy.member_id IS NULL
         LEFT JOIN member_forum_reputation AS f ON f.member_id = p.member_id AND r.handle IS NOT NULL
+            AND f.authenticated_source = 1
         """;
 
     private static void MigratePublicProfiles(DbConnection connection, DbTransaction transaction)
@@ -97,7 +100,7 @@ public sealed partial class AccountStore
         // Match using the same NFC/ordinal rules on both database engines before projecting a reading.
         var followedHandle = reader.IsDBNull(5) ? null : reader.GetString(5);
         var forumReading = verifiedHandle is not null && CompareForumHandles(verifiedHandle, followedHandle) == 0
-            ? ReadForumSnapshot(reader, 6, verifiedHandle) : null;
+            ? ReadForumSnapshot(reader, 6, verifiedHandle, authenticated: true) : null;
         return new PublicHeroProfile(reader.GetString(0), reader.GetString(1), verifiedHandle, forumReading,
             status, hasFounderBadge);
     }
@@ -125,18 +128,46 @@ public sealed partial class AccountStore
         string memberId, string nickname)
     {
         var name = LocalNickname.FromForumHandle(nickname);
+        if (name is not null && IsReservedPublicNickname(connection, transaction, memberId, name.Key))
+            return;
+
+        var atLimit = name is not null && CustomPublicHandleLimitReached(connection, transaction, memberId);
         var vanity = name is null ? null : string.Join('-', name.Display.Split(' ', StringSplitOptions.RemoveEmptyEntries));
         string? canonical = null;
         if (PublicHandleKey(vanity) is { } key && !IsGeneratedHandle(key))
-            canonical = ReservePublicHandle(connection, transaction, memberId, vanity!, key);
+            canonical = atLimit ? FindOwnedPublicHandle(connection, transaction, memberId, key)
+                : ReservePublicHandle(connection, transaction, memberId, vanity!, key);
 
         using var profile = Command(connection, transaction, """
             UPDATE member_public_profiles SET
-                canonical_handle = COALESCE(@handle, fallback_handle),
+                canonical_handle = COALESCE(@handle, CASE WHEN @keepAddress THEN canonical_handle ELSE fallback_handle END),
                 display_name = @name
             WHERE member_id = @id;
-            """, ("@id", memberId), ("@handle", canonical), ("@name", name?.Display));
+            """, ("@id", memberId), ("@handle", canonical), ("@name", name?.Display), ("@keepAddress", atLimit));
         profile.ExecuteNonQuery();
+    }
+
+    private static bool IsReservedPublicNickname(DbConnection connection, DbTransaction? transaction,
+        string memberId, string nicknameKey)
+    {
+        // Spaces become hyphens in vanity URLs. Use the normalized key so compatibility
+        // spellings cannot display a nickname that matches another member's reserved address.
+        using var reserved = Command(connection, transaction, """
+            SELECT 1 FROM member_public_handles
+            WHERE handle_key = @key AND (member_id IS NULL OR member_id <> @id);
+            """, ("@id", memberId), ("@key", nicknameKey.Replace(' ', '-')));
+        return reserved.ExecuteScalar() is not null;
+    }
+
+    private static bool CustomPublicHandleLimitReached(DbConnection connection, DbTransaction transaction, string memberId)
+    {
+        using var total = Command(connection, transaction, """
+            SELECT COUNT(*)
+            FROM member_public_handles AS h
+            JOIN member_public_profiles AS p ON p.member_id = h.member_id
+            WHERE h.member_id = @id AND h.handle <> p.fallback_handle;
+            """, ("@id", memberId));
+        return Convert.ToInt64(total.ExecuteScalar(), CultureInfo.InvariantCulture) >= MaxCustomPublicHandles;
     }
 
     private static string? ReservePublicHandle(DbConnection connection, DbTransaction transaction,
@@ -149,7 +180,13 @@ public sealed partial class AccountStore
         if (reserve.ExecuteNonQuery() != 0)
             return handle;
 
-        // Reusing a previous nickname is safe for the same member and retains its original URL spelling.
+        return FindOwnedPublicHandle(connection, transaction, memberId, key);
+    }
+
+    private static string? FindOwnedPublicHandle(DbConnection connection, DbTransaction transaction,
+        string memberId, string key)
+    {
+        // Reusing a previous nickname retains its original URL spelling.
         using var existing = Command(connection, transaction, """
             SELECT handle FROM member_public_handles WHERE handle_key = @key AND member_id = @id;
             """, ("@key", key), ("@id", memberId));

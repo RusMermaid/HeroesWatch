@@ -12,7 +12,7 @@ namespace HeroesWatch.Web.Pages;
 [Authorize]
 [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
 public sealed class AccountModel(AccountStore store, ExternalSignIn external, MemberSession session,
-    CommunityReputationRefreshQueue reputationRefresh) : PageModel
+    CommunityReputationRefreshQueue reputationRefresh, SignInMail mail, EmailRequester requester) : PageModel
 {
     public string? CurrentNickname { get; private set; }
     public string? DisplayNickname => LocalNickname.FromForumHandle(CurrentNickname)?.Display;
@@ -29,6 +29,8 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
     public IReadOnlyList<string> LinkedProviders { get; private set; } = [];
     public bool GoogleEnabled => external.Find("Google") is not null;
     public bool YandexEnabled => external.Find("Yandex") is not null;
+    public bool LinkMailEnabled => mail.IsConfigured;
+    public string? PendingLinkProvider { get; private set; }
     public string? Message { get; private set; }
     public MemberReputation Reputation { get; private set; } = null!;
     public IReadOnlyList<string> ReputationSources { get; private set; } = [];
@@ -66,8 +68,13 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
                 "Your private shortcut was updated. Its previous reputation source is disconnected.",
             "reputation-followed" when Reputation.FollowedHandle is not null => "The selected forum reputation is connected.",
             "reputation-stopped" when Reputation.FollowedHandle is null => "Forum reputation is disconnected.",
+            "forum-reputation-hidden" => "Your Heroes Community link and reputation are hidden from your public profile.",
+            "forum-reputation-visible" => "Your verified Heroes Community link can now appear on your public profile.",
             _ => status switch
             {
+                "link-code-invalid" => "The confirmation code is incorrect or has expired.",
+                "link-code-expired" => "This link confirmation expired. Request a new code to continue.",
+                "link-code-unavailable" => "A confirmation code is unavailable. Wait a minute and try again.",
                 "provider-conflict" => "This provider could not be linked to your account.",
                 "provider-error" => "The provider could not complete this request. Start again from your account.",
                 "community-unavailable" => "There is no pending forum link for this account.",
@@ -78,18 +85,39 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         return Page();
     }
 
-    public async Task<IActionResult> OnPostLinkProviderAsync(string? provider)
+    public async Task<IActionResult> OnPostLinkProviderAsync(string? provider, CancellationToken cancellationToken)
+    {
+        if (CurrentMember() is not { } member)
+            return await SignOutMemberAsync();
+        if (external.Find(provider) is not { } available || store.GetLinkedProviders(member.Id).Contains(available.Scheme))
+            return LinkSettings("provider-error");
+        if (session.PendingProviderLink(HttpContext) is not null)
+            return LinkSettings();
+        var sent = await session.SendProviderLinkCodeAsync(HttpContext, member, available.Scheme,
+            requester.Start(HttpContext), mail, cancellationToken);
+        return LinkSettings(sent ? null : "link-code-unavailable");
+    }
+
+    public async Task<IActionResult> OnPostConfirmProviderLinkAsync(string? linkCode)
     {
         if (CurrentMember() is null)
-        {
             return await SignOutMemberAsync();
-        }
-        if (external.Find(provider) is not { } available)
-        {
-            return RedirectToPage("/Account", new { status = "provider-error" });
-        }
-        return session.ChallengeProvider(HttpContext, available, link: true);
+        var grant = session.ConfirmProviderLink(HttpContext, linkCode?.Trim(), out var pending);
+        if (pending is null || external.Find(pending.Provider) is not { } provider)
+            return LinkSettings("link-code-expired");
+        if (grant is null)
+            return LinkSettings("link-code-invalid");
+        return session.ChallengeProvider(HttpContext, provider, link: true, grant: grant, proofDeadline: pending.ExpiresAt);
     }
+
+    public IActionResult OnPostCancelProviderLink()
+    {
+        session.CancelProviderLink(HttpContext);
+        return LinkSettings();
+    }
+
+    private IActionResult LinkSettings(string? status = null) =>
+        RedirectToPage("/Account", null, new { status }, "sign-in-methods-heading");
 
     public async Task<IActionResult> OnPostSaveNicknameAsync()
     {
@@ -124,6 +152,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         NicknameError = result switch
         {
             NicknameResult.Taken => "That nickname is already in use. Choose another.",
+            NicknameResult.ReservedPublicAddress => "That nickname would use a profile address reserved for another account. Choose another nickname.",
             NicknameResult.InvalidCommunityHandle => "The forum source changed or cannot be followed. Check the profile choice again, or save your nickname alone.",
             _ => "Enter a nickname of up to 64 visible characters. Leave out angle brackets."
         };
@@ -172,6 +201,19 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         return RedirectToPage("/Account", null, null, "reputation");
     }
 
+    public async Task<IActionResult> OnPostSetForumReputationVisibilityAsync(bool? visible)
+    {
+        if (CurrentMember() is not { } member)
+            return await SignOutMemberAsync();
+        if (!ModelState.IsValid || visible is not { } publish)
+            return BadRequest();
+        if (!store.SetPublicForumReputationVisibility(member.Id, publish))
+            return await SignOutMemberAsync();
+
+        TempData[MemberSession.NoticeKey] = publish ? "forum-reputation-visible" : "forum-reputation-hidden";
+        return RedirectToPage("/Account", null, null, "reputation");
+    }
+
     public async Task<IActionResult> OnPostSaveCommunityProfileAsync()
     {
         if (CurrentMember() is not { } member)
@@ -198,6 +240,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
 
     private void LoadAccount(Member member)
     {
+        PendingLinkProvider = session.PendingProviderLink(HttpContext)?.Provider;
         CurrentNickname = member.Nickname;
         PublicHandle = member.PublicHandle;
         CommunityHandle = member.CommunityHandle;
@@ -264,6 +307,8 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
 
     private async Task<IActionResult> SignOutMemberAsync()
     {
+        MemberSession.RevokeCurrent(HttpContext);
+        session.CancelProviderLink(HttpContext);
         if (session.ReadFlow(HttpContext)?.Token is string token)
         {
             store.CancelEmailChallenge(token);

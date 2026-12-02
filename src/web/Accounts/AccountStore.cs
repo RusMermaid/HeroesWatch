@@ -8,10 +8,6 @@ namespace HeroesWatch.Web.Accounts;
 
 public sealed partial class AccountStore
 {
-    private const int CodeAttempts = 5;
-    private const int ResendSeconds = 60;
-    private const int PerAddressHourlyLimit = 5;
-    private const int GlobalHourlyLimit = 240;
     private const string MemberQuery = """
         SELECT m.id, m.email, r.handle, n.nickname, p.canonical_handle FROM members AS m
         LEFT JOIN community_roster AS r ON r.claimed_member_id = m.id
@@ -24,16 +20,27 @@ public sealed partial class AccountStore
     private readonly string connectionString;
     private readonly TimeProvider clock;
     private readonly string? founderMemberId;
+    private readonly bool sqliteRollback;
 
-    public AccountStore(string dataDirectory, TimeProvider? clock = null, string? founderMemberId = null)
+    public AccountStore(string dataDirectory, TimeProvider? clock = null, string? founderMemberId = null,
+        int? dailyEmailCodeLimit = null)
+        : this(dataDirectory, clock, founderMemberId, sqliteRollback: false, dailyEmailCodeLimit) { }
+
+    private AccountStore(string dataDirectory, TimeProvider? clock, string? founderMemberId, bool sqliteRollback,
+        int? dailyEmailCodeLimit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataDirectory);
+        if (dailyEmailCodeLimit is < 10 or > 5760)
+            throw new ArgumentOutOfRangeException(nameof(dailyEmailCodeLimit), "Set the daily email-code limit from 10 to 5760.");
+        this.dailyEmailCodeLimit = dailyEmailCodeLimit;
         directory = Path.GetFullPath(dataDirectory);
         this.clock = clock ?? TimeProvider.System;
         this.founderMemberId = Guid.TryParseExact(founderMemberId, "N", out _) ? founderMemberId : null;
+        this.sqliteRollback = sqliteRollback;
         connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = Path.Combine(directory, "accounts.sqlite3"),
+            Mode = sqliteRollback ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate,
             ForeignKeys = true,
             DefaultTimeout = 5
         }.ToString();
@@ -61,6 +68,18 @@ public sealed partial class AccountStore
         }
 
         using var connection = (SqliteConnection)Open();
+        if (sqliteRollback)
+        {
+            // The transfer verification is done offline. Check the checkpoint marker before enabling
+            // WAL or running migrations; a new or unrelated SQLite file cannot serve as a rollback.
+            using var checkpoint = Command(connection, null, """
+                SELECT user_version FROM pragma_user_version
+                WHERE (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+                       AND name IN ('members', 'external_logins', 'member_public_profiles', 'member_statuses')) = 4;
+                """);
+            if (checkpoint.ExecuteScalar() is not long checkpointVersion || checkpointVersion is not (4 or 5))
+                throw new InvalidOperationException("A verified SQLite v4 or v5 member checkpoint is required for emergency rollback.");
+        }
         using var journal = Command(connection, null, "PRAGMA journal_mode = WAL;");
         journal.ExecuteNonQuery();
 
@@ -109,6 +128,8 @@ public sealed partial class AccountStore
         schema.ExecuteNonQuery();
         using var version = Command(connection, transaction, "PRAGMA user_version;");
         var schemaVersion = Convert.ToInt64(version.ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (schemaVersion is < 0 or > 5)
+            throw new InvalidOperationException("Unsupported SQLite member schema version.");
         if (schemaVersion == 0)
         {
             // The first release stored an expiry ten minutes after issuance.
@@ -151,10 +172,14 @@ public sealed partial class AccountStore
             statuses.ExecuteNonQuery();
         }
 
-        RepairMissingPublicProfiles(connection, transaction);
-        AttachApprovedProfiles(connection, transaction);
         connection.CreateCollation("hw_forum_handle", CompareForumHandles);
         InitializeReputation(connection, transaction);
+        if (schemaVersion < 5)
+            InitializeSessionSecurity(connection, transaction);
+
+        RepairMissingPublicProfiles(connection, transaction);
+        AttachApprovedProfiles(connection, transaction);
+        RepairReputationFollows(connection, transaction);
         transaction.Commit();
     }
 
@@ -190,60 +215,24 @@ public sealed partial class AccountStore
         return string.Concat(local, "@", domain.ToLowerInvariant());
     }
 
-    public EmailChallenge? StartEmailChallenge(string email, DateTimeOffset? pendingDeadline = null)
+    public Member? ConsumeEmailChallenge(string token, string code)
     {
-        var address = NormalizeEmail(email);
-        if (address is null)
-            return null;
-
         using var connection = Open();
         using var transaction = BeginWrite(connection);
-        var now = clock.GetUtcNow().ToUnixTimeSeconds();
-        var expiry = Math.Min(now + SignInLifetime.Seconds, pendingDeadline?.ToUnixTimeSeconds() ?? long.MaxValue);
-        if (expiry <= now)
-            return null;
-        using var cleanup = Command(connection, transaction, """
-            DELETE FROM email_challenges WHERE expires_at <= @now;
-            DELETE FROM email_issuance WHERE issued_at <= @hour_ago;
-            """, ("@now", now), ("@hour_ago", now - 3600));
-        cleanup.ExecuteNonQuery();
-
-        using var budget = Command(connection, transaction, """
-            SELECT (SELECT COUNT(*) FROM email_issuance) < @global_limit
-               AND (SELECT COUNT(*) FROM email_issuance WHERE email = @email) < @address_limit
-               AND NOT EXISTS (
-                   SELECT 1 FROM email_issuance WHERE email = @email AND issued_at > @last_send
-               );
-            """, ("@email", address), ("@global_limit", GlobalHourlyLimit),
-            ("@address_limit", PerAddressHourlyLimit), ("@last_send", now - ResendSeconds));
-        if (Convert.ToInt64(budget.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
-        {
-            transaction.Commit();
-            return null;
-        }
-
-        var token = RandomNumberGenerator.GetBytes(32);
-        var code = RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
-        using var insert = Command(connection, transaction, """
-            INSERT INTO email_issuance (email, issued_at) VALUES (@email, @now);
-            INSERT INTO email_challenges (token_hash, code_hash, email, expires_at, attempts_left)
-            VALUES (@token_hash, @code_hash, @email, @expiry, @attempts);
-            """, ("@email", address), ("@now", now), ("@token_hash", SHA256.HashData(token)),
-            ("@code_hash", DigestCode(token, code)), ("@expiry", expiry), ("@attempts", CodeAttempts));
-        insert.ExecuteNonQuery();
+        var address = RedeemEmailCode(connection, transaction, token, code);
+        var member = address is null ? null :
+            FindByEmail(connection, transaction, address) ?? CreateMember(connection, transaction, address);
         transaction.Commit();
-        return new EmailChallenge(Convert.ToHexStringLower(token), code, address, DateTimeOffset.FromUnixTimeSeconds(expiry));
+        return member;
     }
 
-    public Member? ConsumeEmailChallenge(string token, string code)
+    private string? RedeemEmailCode(DbConnection connection, DbTransaction transaction, string token, string code)
     {
         var key = DecodeToken(token);
         if (key is null)
             return null;
 
         var tokenHash = SHA256.HashData(key);
-        using var connection = Open();
-        using var transaction = BeginWrite(connection);
         using var challenge = Command(connection, transaction, """
             SELECT email, code_hash FROM email_challenges
             WHERE token_hash = @hash AND expires_at > @now AND attempts_left > 0;
@@ -267,16 +256,13 @@ public sealed partial class AccountStore
                 DELETE FROM email_challenges WHERE token_hash = @hash AND attempts_left <= 0;
                 """, ("@hash", tokenHash));
             attempt.ExecuteNonQuery();
-            transaction.Commit();
             return null;
         }
 
         using var consume = Command(connection, transaction,
             "DELETE FROM email_challenges WHERE token_hash = @hash;", ("@hash", tokenHash));
         consume.ExecuteNonQuery();
-        var member = FindByEmail(connection, transaction, address) ?? CreateMember(connection, transaction, address);
-        transaction.Commit();
-        return member;
+        return address;
     }
 
     public void CancelEmailChallenge(string token)
@@ -303,7 +289,8 @@ public sealed partial class AccountStore
             return null;
 
         using var connection = Open();
-        return NicknameAvailability(connection, null, memberId, name.Key) is { Available: true } ? name.Display : null;
+        return NicknameAvailability(connection, null, memberId, name.Key) is { Available: true } &&
+            !IsReservedPublicNickname(connection, null, memberId, name.Key) ? name.Display : null;
     }
 
     private static (string? PreviousKey, bool Available)? NicknameAvailability(
@@ -337,6 +324,8 @@ public sealed partial class AccountStore
             return NicknameResult.MemberNotFound;
         if (!selection.Available)
             return NicknameResult.Taken;
+        if (selection.PreviousKey != name.Key && IsReservedPublicNickname(connection, transaction, memberId, name.Key))
+            return NicknameResult.ReservedPublicAddress;
         if (selection.PreviousKey is null)
         {
             if (followPublicReputationIfUnnamed is false)
@@ -367,64 +356,6 @@ public sealed partial class AccountStore
         }
         transaction.Commit();
         return NicknameResult.Saved;
-    }
-
-    public ExternalLoginResult SignInExternal(
-        string provider, string subject, string? email, bool emailIsTrusted, string? currentMemberId = null)
-    {
-        var scheme = provider?.ToUpperInvariant() switch
-        {
-            "GOOGLE" => "Google",
-            "YANDEX" => "Yandex",
-            _ => null
-        };
-        if (scheme is null || string.IsNullOrWhiteSpace(subject) || subject.Length > 255 || subject.Any(char.IsControl))
-            return new(ExternalLoginStatus.Conflict);
-
-        using var connection = Open();
-        using var transaction = BeginWrite(connection);
-        using var lookup = Command(connection, transaction, MemberQuery +
-            " JOIN external_logins AS x ON x.member_id = m.id WHERE x.provider = @provider AND x.subject = @subject;",
-            ("@provider", scheme), ("@subject", subject));
-        var owner = ReadMember(lookup);
-        if (owner is not null)
-        {
-            if (currentMemberId is null)
-                return new(ExternalLoginStatus.SignedIn, owner);
-            return currentMemberId == owner.Id
-                ? new(ExternalLoginStatus.Linked, owner)
-                : new(ExternalLoginStatus.Conflict);
-        }
-
-        Member member;
-        if (currentMemberId is not null)
-        {
-            var signedIn = FindById(connection, transaction, currentMemberId);
-            if (signedIn is null)
-                return new(ExternalLoginStatus.Conflict);
-
-            using var occupied = Command(connection, transaction, """
-                SELECT 1 FROM external_logins WHERE member_id = @id AND provider = @provider;
-                """, ("@id", signedIn.Id), ("@provider", scheme));
-            if (occupied.ExecuteScalar() is not null)
-                return new(ExternalLoginStatus.Conflict);
-            member = signedIn;
-        }
-        else
-        {
-            // An email claim never attaches a previously unknown subject to an existing member.
-            var address = NormalizeEmail(email);
-            if (!emailIsTrusted || address is null || FindByEmail(connection, transaction, address) is not null)
-                return new(ExternalLoginStatus.EmailProofRequired);
-            member = CreateMember(connection, transaction, address);
-        }
-
-        using var bind = Command(connection, transaction, """
-            INSERT INTO external_logins (provider, subject, member_id) VALUES (@provider, @subject, @id);
-            """, ("@provider", scheme), ("@subject", subject), ("@id", member.Id));
-        bind.ExecuteNonQuery();
-        transaction.Commit();
-        return new(currentMemberId is null ? ExternalLoginStatus.SignedIn : ExternalLoginStatus.Linked, member);
     }
 
     public int ImportCommunityRoster(IReadOnlyList<CommunityRosterEntry> entries, bool confirmLegacyConsent = false)
@@ -627,29 +558,36 @@ public sealed partial class AccountStore
             FROM members AS m
             WHERE r.auto_link = 1 AND r.claimed_member_id IS NULL AND r.email = m.email{scope};
             """);
-        using var assignNicknames = Command(connection, transaction, $"""
-            INSERT INTO member_nicknames (member_id, nickname, nickname_key)
+        using var selectNicknames = Command(connection, transaction, $"""
             SELECT r.claimed_member_id, r.handle, r.nickname_key FROM community_roster AS r
             WHERE r.claimed_member_id IS NOT NULL AND r.nickname_key IS NOT NULL{scope}
                 AND NOT EXISTS (SELECT 1 FROM member_nicknames WHERE member_id = r.claimed_member_id)
                 AND NOT EXISTS (SELECT 1 FROM member_nicknames WHERE nickname_key = r.nickname_key)
-            ORDER BY {RosterOrder(connection)} ON CONFLICT DO NOTHING
-            RETURNING member_id, nickname;
+            ORDER BY {RosterOrder(connection)};
             """);
         if (email is not null)
         {
             AddParameter(attach, "@email", email);
-            AddParameter(assignNicknames, "@email", email);
+            AddParameter(selectNicknames, "@email", email);
         }
         attach.ExecuteNonQuery();
-        var assigned = new List<(string MemberId, string Nickname)>();
-        using (var reader = assignNicknames.ExecuteReader())
+        var candidates = new List<(string MemberId, string Nickname, string Key)>();
+        using (var reader = selectNicknames.ExecuteReader())
         {
             while (reader.Read())
-                assigned.Add((reader.GetString(0), reader.GetString(1)));
+                candidates.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
         }
-        foreach (var member in assigned)
-            PublishNickname(connection, transaction, member.MemberId, member.Nickname);
+        foreach (var member in candidates)
+        {
+            if (IsReservedPublicNickname(connection, transaction, member.MemberId, member.Key))
+                continue;
+            using var assign = Command(connection, transaction, """
+                INSERT INTO member_nicknames (member_id, nickname, nickname_key) VALUES (@id, @name, @key)
+                ON CONFLICT DO NOTHING;
+                """, ("@id", member.MemberId), ("@name", member.Nickname), ("@key", member.Key));
+            if (assign.ExecuteNonQuery() == 1)
+                PublishNickname(connection, transaction, member.MemberId, member.Nickname);
+        }
     }
 
 }

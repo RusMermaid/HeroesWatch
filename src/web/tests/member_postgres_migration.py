@@ -3,17 +3,20 @@
 import argparse
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 from account_access import BrowserSession, main_page_text, redirects_to
 from game_navigation import site_url
+from member_schema_drift import check_empty_schema_drift, check_schema_drift
 from smtp_fixture import smtp_fixture
 
 
@@ -25,12 +28,14 @@ ADMIN = "hw_fixture_admin"
 OWNER = "heroeswatch_members_owner"
 ARCHIVIST = "fixture-archivist@example.test"
 EDITOR = "fixture-editor@example.test"
+LINK_MAILBOX = "fixture-provider-link@example.test"
 ARCHIVIST_URL = "/u/hero/PineArchivist"
 EDITOR_URL = "/u/hero/HarbourEditor"
 FIXTURE_ALIASES = ("ÉtoileArchivist", "RetiredLighthouse")
 INVALID_ALIAS_KEY = "fixture-unrelated-alias-key"
 SENTINELS = (ARCHIVIST, EDITOR, "synthetic-google-subject-archivist",
              "synthetic-google-subject-editor", "Private Fixture Lookout", "ephemeral-fixture-token",
+             LINK_MAILBOX, "synthetic-google-subject-linked",
              *FIXTURE_ALIASES, INVALID_ALIAS_KEY)
 PG_CONNECTION_KEYS = {"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSFILE", "PGCONNECT_TIMEOUT"}
 
@@ -111,7 +116,8 @@ def new_cluster(work, bindir):
             role_environments[name] = environment | {"PGDATABASE": DATABASE, "PGUSER": role,
                                                      "PGPASSFILE": str(passfile)}
         for _ in range(2):
-            query(role_environments["migrator"], None, "-f", schema / "001-schema.sql")
+            for migration in ("001-schema.sql", "002-session-security.sql"):
+                query(role_environments["migrator"], None, "-f", schema / migration)
         role_environments["admin"] = admin | {"PGDATABASE": DATABASE}
         yield credentials, role_environments
     finally:
@@ -292,12 +298,116 @@ def assert_empty_member_tables(migrator):
             + (SELECT count(*) FROM member_private.member_nicknames)
             + (SELECT count(*) FROM member_private.email_challenges)
             + (SELECT count(*) FROM member_private.email_issuance)
+            + (SELECT count(*) FROM member_private.email_daily_admission)
             + (SELECT count(*) FROM member_private.member_forum_reputation)
             + (SELECT count(*) FROM member_private.reputation_awards)
+            + (SELECT count(*) FROM member_private.member_sessions)
+            + (SELECT count(*) FROM member_private.member_security_notifications)
+            + (SELECT count(*) FROM member_private.member_forum_public_privacy)
             + (SELECT count(*) FROM member_public.member_public_profiles)
             + (SELECT count(*) FROM member_public.member_public_handles);
     """)
     assert rows == "0", "A refused import must leave every member table empty"
+
+
+def check_v4_snapshot(database, work, transfer, migrator):
+    previous_version = work / "previous-version.sqlite3"
+    sqlite_copy(database, previous_version)
+    with closing(sqlite3.connect(previous_version)) as fixture, fixture:
+        # Reconstruct the exact former schema on a test copy. Use its old disconnect preference
+        # to check that a still-verified member's public opt-out is inferred on import.
+        fixture.executescript("""
+            DROP TABLE member_security_notifications;
+            DROP TABLE member_sessions;
+            DROP TABLE member_forum_public_privacy;
+            DROP TABLE email_daily_admission;
+            DROP INDEX email_issuance_by_requester;
+            DROP INDEX email_challenges_by_expiry;
+            ALTER TABLE email_issuance DROP COLUMN requester_key;
+            ALTER TABLE email_issuance DROP COLUMN admission_tier;
+            ALTER TABLE member_forum_reputation DROP COLUMN authenticated_source;
+            PRAGMA user_version = 4;
+        """)
+        withdrawn = fixture.execute("""
+            UPDATE member_forum_reputation
+            SET followed_handle = NULL, quality_points = NULL, red_stars = NULL, captured_at = NULL
+            WHERE member_id = (SELECT id FROM members WHERE email = ?)
+        """, (EDITOR,))
+        assert withdrawn.rowcount == 1
+    transfer("import", previous_version)
+    transfer("verify", previous_version)
+    with closing(sqlite3.connect(previous_version.as_uri() + "?mode=ro", uri=True)) as fixture:
+        assert fixture.execute("PRAGMA user_version").fetchone() == (4,)
+        assert not fixture.execute("SELECT 1 FROM sqlite_master WHERE name = 'member_sessions'").fetchone()
+    assert query(migrator, """
+        SELECT (SELECT count(*) FROM member_private.member_sessions)
+             + (SELECT count(*) FROM member_private.member_security_notifications)
+             + (SELECT count(*) FROM member_private.email_daily_admission)
+    """) == "0"
+    assert query(migrator, """
+        SELECT count(*) FROM member_private.member_forum_public_privacy visibility
+        JOIN member_public.member_public_profiles profile ON profile.member_id = visibility.member_id
+        JOIN member_private.community_roster verified ON verified.claimed_member_id = visibility.member_id
+        WHERE profile.canonical_handle = 'HarbourEditor'
+    """) == "1", "Importing a legacy explicit disconnect honors the member's public privacy choice"
+    assert query(migrator, "SELECT count(*) FROM member_private.member_forum_reputation WHERE authenticated_source <> 0") == "0"
+    assert query(migrator, "SELECT count(*) FROM member_private.email_issuance WHERE requester_key IS NOT NULL OR admission_tier <> 0") == "0"
+    # This is a disposable cluster. Clear only the fixture rows before the v5 rehearsal.
+    query(migrator, """
+        TRUNCATE member_private.members, member_private.member_statuses, member_private.external_logins,
+            member_private.community_roster, member_private.saved_community_profiles, member_private.member_nicknames,
+            member_private.email_challenges, member_private.email_issuance, member_private.email_daily_admission,
+            member_private.member_forum_reputation,
+            member_private.reputation_awards, member_private.member_sessions, member_private.member_security_notifications,
+            member_private.member_forum_public_privacy, member_public.member_public_profiles, member_public.member_public_handles RESTART IDENTITY
+    """)
+    assert_empty_member_tables(migrator)
+
+
+def revoke_session(base, browser):
+    retained = BrowserSession(base, browser.cookies)
+    redirects_to(browser.submit("/account", "Logout"), "/login", "sign out through Account settings")
+    redirects_to(retained.request("/account"), "/login", "deny the retired session")
+    return retained
+
+
+def check_notification_retry(inbox, rolled_db):
+    notice_id, body, accepted = inbox.read_notice(LINK_MAILBOX)
+    assert not accepted
+    assert notice_id.startswith("<heroeswatch-provider-") and notice_id.endswith("@example.test>")
+    assert "Google was added as a sign-in method" in body
+    assert all(value not in body for value in SENTINELS)
+    assert not re.search(r"\b[0-9]{8}\b", body), "A notification must contain no sign-in code"
+
+    deadline = time.monotonic() + 5
+    with closing(sqlite3.connect(rolled_db)) as fixture:
+        while time.monotonic() < deadline:
+            retry = fixture.execute("""
+                SELECT n.attempts, n.lease_token, n.lease_until, n.next_attempt_at
+                FROM member_security_notifications n JOIN members m ON m.id = n.member_id
+                WHERE m.email = ?
+            """, (LINK_MAILBOX,)).fetchone()
+            if retry is not None and retry[:3] == (1, None, None):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("A refused delivery must release its lease and persist one attempt")
+        assert retry[3] > int(time.time()) + 30, "Failure must delay the next submission"
+        with fixture:
+            fixture.execute("""
+                UPDATE member_security_notifications SET next_attempt_at = 0
+                WHERE member_id = (SELECT id FROM members WHERE email = ?)
+            """, (LINK_MAILBOX,))
+    same_id, same_body, accepted = inbox.read_notice(LINK_MAILBOX)
+    assert accepted and (same_id, same_body) == (notice_id, body), "Retry must deliver the same event identity and notice"
+    deadline = time.monotonic() + 5
+    with closing(sqlite3.connect(rolled_db)) as fixture:
+        while time.monotonic() < deadline:
+            if fixture.execute("SELECT count(*) FROM member_security_notifications").fetchone() == (1,):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("Accepted delivery must remove just the attempted notice")
 
 
 def check_malformed_source(database, work, transfer, migrator):
@@ -394,15 +504,24 @@ def rehearse(args, work, credentials, roles):
                     credential or credentials["migrator"], "--check-member", "PineArchivist=Founder",
                     "--check-member", "HarbourEditor=Founder"], failure=failure)
 
-    with smtp_fixture(work) as (inbox, mail_environment):
+    run(["dotnet", args.migration, "check-schema", "--postgres-file", credentials["migrator"]])
+    if "admin" in roles:
+        check_empty_schema_drift(query, roles["migrator"], transfer, database)
+    check_v4_snapshot(database, work, transfer, roles["migrator"])
+    link_code = work / "provider-link-code"
+    with smtp_fixture(work, mirrors={LINK_MAILBOX: link_code}, refuse_notice_once=LINK_MAILBOX) as (inbox, mail_environment):
         settings = {
             "DOTNET_ENVIRONMENT": "Development", "ASPNETCORE_ENVIRONMENT": "Development",
+            "Accounts__Mail__DailyCodeLimit": "500",
             "Reputation__FounderMemberId": state["FirstId"], **mail_environment,
         }
         with site_url(args, extra_environment=settings, data_directory=source) as base:
             first = email_sign_in(base, inbox, ARCHIVIST)
             browser_check(base, first, ARCHIVIST_URL, EDITOR_URL)
+            revoked_in_sqlite = revoke_session(base, email_sign_in(base, inbox, "sqlite-revoked@example.test"))
             bridge, bridge_code = request_email_code(base, inbox, "cutover-email-code@example.test")
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as fixture:
+            assert fixture.execute("SELECT SUM(issued_count) FROM email_daily_admission").fetchone() == (3,)
 
         transfer("import", database, credential=credentials["app"], failure=True)
         if "admin" in roles:
@@ -410,6 +529,13 @@ def rehearse(args, work, credentials, roles):
         transfer("import", database)
         transfer("verify", database)
         transfer("import", database)
+        assert query(roles["migrator"], """
+            SELECT (SELECT count(*) FROM member_private.member_sessions WHERE revoked_at IS NOT NULL),
+                   (SELECT count(*) FROM member_private.member_security_notifications WHERE provider = 'Yandex')
+        """) == "1|1", "Both prior session revocation and the pending security event must migrate"
+        assert query(roles["migrator"], "SELECT sum(issued_count) FROM member_private.email_daily_admission") == "3", (
+            "The provider's daily admission budget must carry forward with the accounts"
+        )
         divergent = work / "divergent.sqlite3"
         sqlite_copy(database, divergent)
         with sqlite3.connect(divergent) as divergent_store:
@@ -422,17 +548,36 @@ def rehearse(args, work, credentials, roles):
         postgres = settings | {"Accounts__Provider": "PostgreSQL",
                                "Accounts__PostgreSqlConnectionFile": str(credentials["app"])}
         if "admin" in roles:
+            check_schema_drift(query, roles["admin"], roles["migrator"], transfer, database, work)
             check_malformed_target(database, work, transfer, roles["migrator"])
             check_runtime_privilege_drift(args, roles, postgres, source)
             check_migration_privilege_drift(work, database, roles, transfer)
         with site_url(args, extra_environment=postgres, data_directory=source) as base:
             browser_check(base, BrowserSession(base, first.cookies), ARCHIVIST_URL, EDITOR_URL)
+            redirects_to(BrowserSession(base, revoked_in_sqlite.cookies).request("/account"), "/login",
+                         "a session revoked before cutover stays revoked on PostgreSQL")
             second = email_sign_in(base, inbox, EDITOR)
             browser_check(base, second, EDITOR_URL, ARCHIVIST_URL)
             consume_email_code(BrowserSession(base, bridge.cookies), bridge_code)
-            before_rollback, rollback_code = request_email_code(base, inbox, "rollback-email-code@example.test")
+            revoked_in_postgres = revoke_session(base, email_sign_in(base, inbox, "postgres-revoked@example.test"))
 
-        run(["dotnet", args.checks, "postgres", source, state_path, credentials["app"]])
+        run(["dotnet", args.checks, "postgres", source, state_path, credentials["app"]],
+            env=clean_environment() | mail_environment | {"HEROESWATCH_FIXTURE_PROVIDER_LINK_CODE_FILE": str(link_code)})
+        assert query(roles["migrator"], """
+            SELECT n.provider, n.attempts FROM member_private.member_security_notifications n
+            JOIN member_private.members m ON m.id = n.member_id WHERE m.email = 'fixture-provider-link@example.test'
+        """) == "Google|0", "The new provider binding must enqueue one pending notification"
+        assert query(roles["migrator"], "SELECT count(*) FROM member_private.member_security_notifications") == "2", (
+            "Ordinary or repeated provider sign-in and a refused provider link must create no additional notices"
+        )
+        # The OAuth fixture deliberately advanced its own clock to check five-minute expiry.
+        # Issue this separate live-clock proof afterwards and leave the notices pending until rollback.
+        query(roles["migrator"], """
+            UPDATE member_private.member_security_notifications SET next_attempt_at = created_at + 86400
+            WHERE member_id = (SELECT id FROM member_private.members WHERE email = 'fixture-provider-link@example.test')
+        """)
+        with site_url(args, extra_environment=postgres, data_directory=source) as base:
+            before_rollback, rollback_code = request_email_code(base, inbox, "rollback-email-code@example.test")
         rollback = work / "rollback"
         rollback.mkdir(mode=0o700)
         rolled_db = rollback / "accounts.sqlite3"
@@ -445,10 +590,25 @@ def rehearse(args, work, credentials, roles):
         if (source / "handoffs").is_dir():
             shutil.copytree(source / "handoffs", rollback / "handoffs", copy_function=shutil.copy2)
         run(["dotnet", args.checks, "rollback", rollback, state_path])
+        with closing(sqlite3.connect(rolled_db)) as fixture, fixture:
+            assert fixture.execute("""
+                SELECT count(*) FROM member_sessions s JOIN members m ON m.id = s.member_id
+                WHERE s.revoked_at IS NOT NULL AND m.email IN (?, ?)
+            """, ("sqlite-revoked@example.test", "postgres-revoked@example.test")).fetchone() == (2,)
+            changed = fixture.execute("""
+                UPDATE member_security_notifications SET next_attempt_at = 0
+                WHERE member_id = (SELECT id FROM members WHERE email = ?)
+            """, (LINK_MAILBOX,))
+            assert changed.rowcount == 1, "A still-pending provider notice survives PostgreSQL rollback"
+            assert fixture.execute("SELECT SUM(issued_count) FROM email_daily_admission").fetchone() == (6,)
         with site_url(args, extra_environment=settings, data_directory=rollback) as base:
             browser_check(base, BrowserSession(base, first.cookies), ARCHIVIST_URL, EDITOR_URL)
             browser_check(base, BrowserSession(base, second.cookies), EDITOR_URL, ARCHIVIST_URL)
+            for revoked in (revoked_in_sqlite, revoked_in_postgres):
+                redirects_to(BrowserSession(base, revoked.cookies).request("/account"), "/login",
+                             "no previously revoked session can reappear after rollback")
             consume_email_code(BrowserSession(base, before_rollback.cookies), rollback_code)
+            check_notification_retry(inbox, rolled_db)
     print("Verified synthetic SQLite to PostgreSQL cutover, PostgreSQL member flows and complete rollback.")
 
 

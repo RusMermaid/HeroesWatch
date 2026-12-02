@@ -9,7 +9,7 @@ using AngleSharp.Html.Parser;
 
 namespace HeroesWatch.Web.Accounts;
 
-public sealed record PublicForumReputation(string Handle, int QualityPoints, int RedStars);
+public sealed record PublicForumReputation(string Handle, int QualityPoints, int RedStars, bool IsAuthenticated = false);
 
 public sealed partial class CommunityReputationReader : IDisposable
 {
@@ -17,7 +17,7 @@ public sealed partial class CommunityReputationReader : IDisposable
     private const string OwnerLabel = "HC UserName:";
     private const string ScoreLabel = "Quality Count:";
     private const int HeaderLimit = 64 * 1024;
-    private static readonly Uri ForumRoot = new($"http://{ForumHost}/");
+    private static readonly Uri ForumRoot = new($"https://{ForumHost}/");
     private static readonly Encoding ForumEncoding = CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan BusyDelay = TimeSpan.FromSeconds(30);
@@ -50,6 +50,9 @@ public sealed partial class CommunityReputationReader : IDisposable
         this.clock = clock;
     }
 
+    internal static Uri ProfileUri(string handle) =>
+        new(ForumRoot, $"member.php3?action=viewprofile&UserName={Uri.EscapeDataString(handle)}");
+
     public static bool CanReadHandle(string? handle) => NormalizeHandle(handle) is not null;
 
     private static string? NormalizeHandle(string? handle)
@@ -78,8 +81,7 @@ public sealed partial class CommunityReputationReader : IDisposable
         if (BackingOff())
             return null;
 
-        var uri = new Uri(ForumRoot, $"member.php3?action=viewprofile&UserName={Uri.EscapeDataString(name)}");
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        using var request = new HttpRequestMessage(HttpMethod.Get, ProfileUri(name));
         request.Headers.Accept.ParseAdd("text/html");
         request.Headers.UserAgent.ParseAdd("HeroesWatch/1.0 (+https://heroeswatch.net/privacy)");
         request.Headers.ConnectionClose = true;
@@ -109,7 +111,9 @@ public sealed partial class CommunityReputationReader : IDisposable
                 return null;
 
             await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
-            return await ReadHeaderAsync(stream, response.Content.Headers.ContentType!.CharSet, name, deadline.Token);
+            var reading = await ReadHeaderAsync(stream, response.Content.Headers.ContentType!.CharSet, name, deadline.Token);
+            // The production handler connects only to the fixed HTTPS origin and validates its certificate.
+            return reading is null ? null : reading with { IsAuthenticated = true };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -232,9 +236,13 @@ public sealed partial class CommunityReputationReader : IDisposable
         return null;
     }
 
+    // Old profile markup can name its own assets with absolute HTTP URLs. These are only parsed as
+    // markers inside the authenticated HTTPS response, and the reader never requests them.
     private static bool ForumLink(string? address, string expected) =>
         Uri.TryCreate(ForumRoot, address, out var resolved) &&
-        resolved.AbsoluteUri.Equals(ForumRoot.AbsoluteUri + expected, StringComparison.Ordinal);
+        (resolved.Scheme is "http" or "https") && resolved.IsDefaultPort && resolved.UserInfo.Length == 0 &&
+        resolved.Host.Equals(ForumHost, StringComparison.OrdinalIgnoreCase) &&
+        (resolved.PathAndQuery + resolved.Fragment).Equals("/" + expected, StringComparison.Ordinal);
 
     private void CheckBusyPage(ReadOnlySpan<char> html)
     {
@@ -306,7 +314,8 @@ public sealed partial class CommunityReputationReader : IDisposable
     // Connect to a vetted address directly. DNS is never resolved a second time by the socket.
     private static async ValueTask<Stream> ConnectToForumAsync(SocketsHttpConnectionContext context, CancellationToken token)
     {
-        if (context.DnsEndPoint.Port != 80 || !context.DnsEndPoint.Host.Equals(ForumHost, StringComparison.OrdinalIgnoreCase))
+        if (context.DnsEndPoint.Port != ForumRoot.Port ||
+            !context.DnsEndPoint.Host.Equals(ForumHost, StringComparison.OrdinalIgnoreCase))
             throw new HttpRequestException("Unexpected forum origin.");
 
         var addresses = await Dns.GetHostAddressesAsync(ForumHost, token);
@@ -318,7 +327,7 @@ public sealed partial class CommunityReputationReader : IDisposable
             var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
             {
-                await socket.ConnectAsync(new IPEndPoint(address, 80), token);
+                await socket.ConnectAsync(new IPEndPoint(address, ForumRoot.Port), token);
                 return new NetworkStream(socket, ownsSocket: true);
             }
             catch (SocketException)

@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 
@@ -13,8 +14,9 @@ public sealed partial class AccountStore
     private readonly string? postgresConnectionString;
     private readonly bool operatorCommand;
 
-    private AccountStore(string directory, TimeProvider? clock, string? founderMemberId, string postgres, bool operatorCommand)
-        : this(directory, clock, founderMemberId)
+    private AccountStore(string directory, TimeProvider? clock, string? founderMemberId, string postgres,
+        bool operatorCommand, int? dailyEmailCodeLimit)
+        : this(directory, clock, founderMemberId, dailyEmailCodeLimit)
     {
         postgresConnectionString = postgres;
         this.operatorCommand = operatorCommand;
@@ -26,11 +28,26 @@ public sealed partial class AccountStore
         var provider = settings["Accounts:Provider"];
         var file = settings["Accounts:PostgreSqlConnectionFile"];
         var founder = settings["Reputation:FounderMemberId"];
-        if (string.IsNullOrWhiteSpace(provider) || provider.Equals("SQLite", StringComparison.OrdinalIgnoreCase))
+        var dailyEmailCodeLimit = ParseDailyEmailCodeLimit(settings["Accounts:Mail:DailyCodeLimit"]);
+        var rollback = string.Equals(provider, "SQLiteEmergencyRollback", StringComparison.OrdinalIgnoreCase);
+
+        if (rollback || string.IsNullOrWhiteSpace(provider) || provider.Equals("SQLite", StringComparison.OrdinalIgnoreCase))
         {
             if (!string.IsNullOrWhiteSpace(file))
                 throw new InvalidOperationException("Select the PostgreSQL member provider explicitly when supplying its credentials.");
-            return new AccountStore(directory, founderMemberId: founder);
+            if (environment.IsProduction() && !operatorCommand && !rollback)
+                throw new InvalidOperationException("Set Accounts:Provider to PostgreSQL for the production website. " +
+                    "Use SQLiteEmergencyRollback only during a verified operator rollback.");
+            if (rollback)
+            {
+                var configured = settings["Accounts:DataDirectory"];
+                if (string.IsNullOrWhiteSpace(configured) || !Path.IsPathFullyQualified(configured) ||
+                    !PrivateFilePermissions.IsPrivateSqliteCheckpoint(directory) ||
+                    !string.Equals(directory, configured, StringComparison.Ordinal) &&
+                    !PrivateFilePermissions.IsPrivateSqliteCheckpoint(configured))
+                    throw new InvalidOperationException("Select the protected account directory containing the verified SQLite rollback checkpoint.");
+            }
+            return new AccountStore(directory, null, founder, rollback, dailyEmailCodeLimit);
         }
 
         if (!provider.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase))
@@ -46,7 +63,7 @@ public sealed partial class AccountStore
                 (!OperatingSystem.IsWindows() && !PrivateFilePermissions.IsPrivate(new FileInfo(file))))
                 throw new InvalidOperationException("Supply a private, owner-readable PostgreSQL member credential file.");
             return ForPostgreSql(directory, File.ReadAllText(target).Trim(), founderMemberId: founder,
-                operatorCommand: operatorCommand);
+                operatorCommand: operatorCommand, dailyEmailCodeLimit: dailyEmailCodeLimit);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -55,7 +72,8 @@ public sealed partial class AccountStore
     }
 
     public static AccountStore ForPostgreSql(string dataDirectory, string connectionString,
-        TimeProvider? clock = null, string? founderMemberId = null, bool operatorCommand = false)
+        TimeProvider? clock = null, string? founderMemberId = null, bool operatorCommand = false,
+        int? dailyEmailCodeLimit = null)
     {
         NpgsqlConnectionStringBuilder settings;
         try
@@ -80,7 +98,16 @@ public sealed partial class AccountStore
         settings.IncludeErrorDetail = false;
         settings.LogParameters = false;
         settings.PersistSecurityInfo = false;
-        return new AccountStore(dataDirectory, clock, founderMemberId, settings.ConnectionString, operatorCommand);
+        return new AccountStore(dataDirectory, clock, founderMemberId, settings.ConnectionString, operatorCommand,
+            dailyEmailCodeLimit);
+    }
+
+    private static int? ParseDailyEmailCodeLimit(string? setting)
+    {
+        if (string.IsNullOrWhiteSpace(setting))
+            return null;
+        return int.TryParse(setting, NumberStyles.None, CultureInfo.InvariantCulture, out var limit) && limit is >= 10 and <= 5760
+            ? limit : throw new InvalidOperationException("Set Accounts:Mail:DailyCodeLimit from 10 to 5760.");
     }
 
     private void CheckPostgreSqlSchema(DbConnection connection)
@@ -100,7 +127,7 @@ public sealed partial class AccountStore
         string role;
         using (var row = check.ExecuteReader())
         {
-            if (!row.Read() || row.GetInt32(0) != 1 || row.GetString(1) != PostgresDatabase || row.GetBoolean(3))
+            if (!row.Read() || row.GetInt32(0) != 2 || row.GetString(1) != PostgresDatabase || row.GetBoolean(3))
                 throw new InvalidOperationException("The PostgreSQL member schema or role is unsuitable.");
             role = row.GetString(2);
             if (!(role == RuntimeRole && !row.GetBoolean(4) || operatorCommand && role == MigrationRole) || row.Read())
@@ -113,21 +140,26 @@ public sealed partial class AccountStore
 
     private static void CheckRuntimeGrants(DbConnection connection)
     {
-        // Schema v1's permitted runtime grants (deploy/members/001-schema.sql). Table-level grants
-        // also apply to all columns. Only two tables allow UPDATE solely on a named column.
+        // Match the table grants and the explicit mutable columns in deploy/members' versioned DDL.
         using var check = Command(connection, null, """
-            WITH permitted (relation, table_privileges, update_column) AS (VALUES
-                ('member_private.schema_version'::regclass, '{SELECT}'::text[], NULL::name),
+            WITH permitted (relation, table_privileges, update_columns) AS (VALUES
+                ('member_private.schema_version'::regclass, '{SELECT}'::text[], NULL::name[]),
                 ('member_private.member_statuses',         '{SELECT}',                    NULL),
                 ('member_private.reputation_awards',       '{SELECT}',                    NULL),
                 ('member_private.members',                 '{SELECT,INSERT}',             NULL),
                 ('member_private.external_logins',         '{SELECT,INSERT}',             NULL),
                 ('member_private.member_nicknames',        '{SELECT,INSERT,UPDATE}',      NULL),
                 ('member_private.member_forum_reputation', '{SELECT,INSERT,UPDATE}',      NULL),
+                ('member_private.member_forum_public_privacy','{SELECT,INSERT,DELETE}',   NULL),
                 ('member_private.saved_community_profiles','{SELECT,INSERT,UPDATE,DELETE}',NULL),
-                ('member_private.community_roster',        '{SELECT}',                    'claimed_member_id'),
-                ('member_private.email_challenges',        '{SELECT,INSERT,DELETE}',      'attempts_left'),
+                ('member_private.community_roster',        '{SELECT}',                    '{claimed_member_id}'),
+                ('member_private.email_challenges',        '{SELECT,INSERT,DELETE}',      '{attempts_left}'),
                 ('member_private.email_issuance',          '{SELECT,INSERT,DELETE}',      NULL),
+                ('member_private.email_daily_admission',   '{SELECT,INSERT,DELETE}',      '{issued_count}'),
+                ('member_private.member_sessions', '{SELECT,INSERT,DELETE}',
+                    '{last_seen_at,revoked_at,link_provider,link_grant_hash,link_grant_expires_at}'),
+                ('member_private.member_security_notifications', '{SELECT,INSERT,DELETE}',
+                    '{attempts,next_attempt_at,lease_token,lease_until}'),
                 ('member_public.member_public_profiles',   '{SELECT,INSERT,UPDATE}',      NULL),
                 ('member_public.member_public_handles',    '{SELECT,INSERT}',             NULL)
             )
@@ -146,7 +178,7 @@ public sealed partial class AccountStore
                       CROSS JOIN LATERAL pg_catalog.aclexplode(entries.acl) g
                       WHERE CASE WHEN g.grantee = 0 THEN TRUE ELSE pg_has_role(g.grantee, 'USAGE') END
                         AND (g.is_grantable OR (g.privilege_type = ANY(p.table_privileges) OR
-                             g.privilege_type = 'UPDATE' AND entries.column_name = p.update_column) IS NOT TRUE)
+                             g.privilege_type = 'UPDATE' AND entries.column_name = ANY(p.update_columns)) IS NOT TRUE)
                   ))
             );
             """);

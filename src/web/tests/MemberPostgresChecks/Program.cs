@@ -1,4 +1,5 @@
 using System.Text.Json;
+using HeroesWatch.SecurityChecks;
 using HeroesWatch.Web.Accounts;
 using Microsoft.Data.Sqlite;
 using Npgsql;
@@ -11,6 +12,8 @@ internal static class Program
     internal const string SecondEmail = "fixture-editor@example.test";
     internal const string FirstSubject = "synthetic-google-subject-archivist";
     internal const string SecondSubject = "synthetic-google-subject-editor";
+    internal const string LinkEmail = "fixture-provider-link@example.test";
+    internal const string LinkSubject = "synthetic-google-subject-linked";
     internal const string FirstNickname = "PineArchivist";
     internal const string SecondNickname = "HarbourEditor";
     internal const string PreviousNickname = "MapArchivist";
@@ -37,17 +40,31 @@ internal static class Program
         {
             var connectionString = File.ReadAllText(appConnectionFile);
             VerifyConnectionGuards(args[1], connectionString);
-            var store = AccountStore.ForPostgreSql(args[1], connectionString, founderMemberId: state.FirstId);
+            var clock = new RehearsalClock();
+            var store = AccountStore.ForPostgreSql(args[1], connectionString, clock: clock, founderMemberId: state.FirstId);
             store.Initialize();
             VerifyPreserved(store, state);
-            await GoogleSignInChecks.RunAsync(store, args[1], state);
+            Check(store.ConsumeEmailChallenge(state.PendingToken, state.PendingCode) is not null,
+                "An unexpired email code remains usable on the new backend.");
+            await GoogleSignInChecks.RunAsync(store, args[1], state, clock);
             await VerifyRuntimeWritesAsync(store, state, args[1], connectionString);
+            using var requestDatabase = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString)
+            {
+                SearchPath = "pg_catalog,member_private,member_public"
+            }.ConnectionString);
+            requestDatabase.Open();
+            var quotaStore = AccountStore.ForPostgreSql(args[1], connectionString, clock: clock,
+                dailyEmailCodeLimit: EmailRequesterChecks.DailyFixtureLimit);
+            EmailRequesterChecks.RunStore(quotaStore, requestDatabase, clock);
         }
         else if (args[0] == "rollback" && args.Length == 3)
         {
             var store = new AccountStore(args[1], founderMemberId: state.FirstId);
             store.Initialize();
             VerifyPreserved(store, state);
+            Check(store.SignInExternal("Google", LinkSubject, "unrelated-new-email@example.test",
+                emailIsTrusted: false).Member?.Email == LinkEmail,
+                "The provider added after PostgreSQL cutover survives rollback.");
             Check(store.GetPublicProfileByHandle(PostCutoverNickname)?.Handle == PostCutoverNickname,
                 "A PostgreSQL-only profile survives reverse transfer.");
             Check(store.GetReputation(state.SecondId).Forum is { QualityPoints: 4, RedStars: 5 },
@@ -70,9 +87,13 @@ internal static class Program
             new("future-roster@example.test", "Future Fixture Sage")]);
         var first = SignIn(store, FirstSubject, FirstEmail);
         var second = SignIn(store, SecondSubject, SecondEmail);
-        Check(store.SignInExternal("Yandex", FirstSubject, null, emailIsTrusted: false,
-            currentMemberId: second.Id).Status == ExternalLoginStatus.Linked,
+        var mailbox = store.StartEmailChallenge(second.Email)
+            ?? throw new InvalidOperationException("Expected a synthetic mailbox proof.");
+        var linked = store.CompleteExternalMailboxSignIn(mailbox.Token, mailbox.Code, second.Email, "Yandex", FirstSubject);
+        Check(linked?.Member?.Id == second.Id &&
+              store.SignInExternal("Yandex", FirstSubject, null, emailIsTrusted: false).Member?.Id == second.Id,
             "Provider names keep otherwise identical synthetic subjects independent.");
+
         var firstOriginal = store.GetPublicProfileForMember(first.Id)!.Handle;
         var secondOriginal = store.GetPublicProfileForMember(second.Id)!.Handle;
         Check(store.SetNickname(first.Id, PreviousNickname) == NicknameResult.Saved &&
@@ -102,6 +123,8 @@ internal static class Program
         using var seed = connection.CreateCommand();
         seed.CommandText = """
             INSERT INTO member_statuses (member_id, status) VALUES ($first, 'Founder'), ($second, 'Founder');
+            UPDATE member_security_notifications SET next_attempt_at = $hold WHERE member_id = $second;
+            UPDATE email_issuance SET issued_at = issued_at - 86400 WHERE email = $secondEmail;
             DELETE FROM external_logins WHERE member_id = $retired;
             DELETE FROM members WHERE id = $retired;
             INSERT INTO email_issuance (email, issued_at)
@@ -109,7 +132,9 @@ internal static class Program
             """;
         seed.Parameters.AddWithValue("$first", first.Id);
         seed.Parameters.AddWithValue("$second", second.Id);
+        seed.Parameters.AddWithValue("$secondEmail", second.Email);
         seed.Parameters.AddWithValue("$retired", retired.Id);
+        seed.Parameters.AddWithValue("$hold", DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds());
         seed.ExecuteNonQuery();
         File.WriteAllText(statePath, JsonSerializer.Serialize(new FixtureState(first.Id, second.Id,
             firstOriginal, secondOriginal, retiredHandle, pending.Token, pending.Code)));
@@ -144,8 +169,6 @@ internal static class Program
     private static async Task VerifyRuntimeWritesAsync(AccountStore store, FixtureState state, string directory,
         string connectionString)
     {
-        Check(store.ConsumeEmailChallenge(state.PendingToken, state.PendingCode) is not null,
-            "An unexpired email code remains usable on the new backend.");
         const string email = "concurrent-otp-fixture@example.test";
         var codes = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
             Task.Run(() => store.StartEmailChallenge(email))));
@@ -153,9 +176,9 @@ internal static class Program
         var winners = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
             Task.Run(() => store.ConsumeEmailChallenge(challenge.Token, challenge.Code))));
         var created = winners.Single(member => member is not null)!;
-        Check(store.SetNickname(created.Id, RetiredNickname) == NicknameResult.Saved &&
+        Check(store.SetNickname(created.Id, RetiredNickname) == NicknameResult.ReservedPublicAddress &&
               store.GetPublicProfileByHandle(RetiredNickname) is null,
-              "A reused display nickname does not reopen a reserved public address.");
+              "A retired address remains reserved and its display name cannot be reused.");
         Check(store.SetNickname(created.Id, PostCutoverNickname) == NicknameResult.Saved,
             "Exactly one successful OTP consumption creates a profile after cutover.");
         var peers = await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>
@@ -167,9 +190,10 @@ internal static class Program
             Task.Run(() => store.SetNickname(peers[0].Id, "Harbour-Night")));
         var left = store.GetPublicProfileForMember(created.Id);
         var right = store.GetPublicProfileForMember(peers[0].Id);
-        Check(slugWinners.All(result => result == NicknameResult.Saved) && left is not null && right is not null &&
-              (left.Handle == "Harbour-Night") != (right.Handle == "Harbour-Night"),
-              "Concurrent colliding public slugs retain exactly one vanity URL.");
+        Check(slugWinners.Count(result => result == NicknameResult.Saved) == 1 &&
+              slugWinners.Count(result => result == NicknameResult.ReservedPublicAddress) == 1 &&
+              left is not null && right is not null && (left.Handle == "Harbour-Night") != (right.Handle == "Harbour-Night"),
+              "Concurrent colliding public slugs and display aliases retain exactly one owner.");
         Check(store.SetNickname(created.Id, PostCutoverNickname) == NicknameResult.Saved,
             "The new member returns to its previous public alias.");
 
@@ -180,7 +204,7 @@ internal static class Program
         var leases = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
             Task.Run(() => advancedStore.TryBeginReputationRefresh(state.SecondId))));
         var lease = leases.Single(item => item is not null)!;
-        advancedStore.FinishReputationRefresh(lease, new PublicForumReputation(SecondForum, 4, 5));
+        advancedStore.FinishReputationRefresh(lease, new PublicForumReputation(SecondForum, 4, 5, IsAuthenticated: true));
         Check(advancedStore.TryBeginReputationRefresh(state.SecondId) is null &&
               advancedStore.GetReputation(state.SecondId).Forum is { QualityPoints: 4, RedStars: 5 },
               "Only one refresh lease wins and rereading the same QP keeps the independent new star count.");
@@ -217,7 +241,7 @@ internal static class Program
         Check(store.SetReputationFollow(memberId, handle), "Expected an approved synthetic forum source.");
         var lease = store.TryBeginReputationRefresh(memberId)
             ?? throw new InvalidOperationException("Expected a synthetic forum refresh lease.");
-        store.FinishReputationRefresh(lease, new PublicForumReputation(handle, points, stars));
+        store.FinishReputationRefresh(lease, new PublicForumReputation(handle, points, stars, IsAuthenticated: true));
     }
 
     internal static void Check(bool condition, string description)
@@ -234,3 +258,13 @@ internal static class Program
 
 internal sealed record FixtureState(string FirstId, string SecondId, string FirstOriginalHandle, string SecondOriginalHandle,
     string RetiredHandle, string PendingToken, string PendingCode);
+
+internal sealed class RehearsalClock : TimeProvider
+{
+    private long offsetTicks;
+
+    public override DateTimeOffset GetUtcNow() =>
+        TimeProvider.System.GetUtcNow().AddTicks(Interlocked.Read(ref offsetTicks));
+
+    internal void Advance(TimeSpan duration) => Interlocked.Add(ref offsetTicks, duration.Ticks);
+}
