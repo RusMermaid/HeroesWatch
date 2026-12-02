@@ -1,31 +1,32 @@
 """Build only the missing Heroes V factual catalogs from the 3.1 manual.
 
-Input PDF/text and extracted chunks live in the OS temporary research directory.
+The verified source PDF lives in the private research work directory.
 No copyrighted descriptions or illustrations are copied into the data fragment.
 """
 import json
 import re
-import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+from research_homm45_inputs import cache_argument, cache_file, open_manual
+
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = Path(tempfile.gettempdir()) / 'heroeswatch-homm45-research'
+CACHE = cache_argument(__doc__)
+reader = open_manual(cache_file(CACHE, 'homm5.pdf').read_bytes())
 SCHEMA = {t['name']: t for t in json.loads((ROOT/'schema/heroeswatch.schema.json').read_text())['tables']}
 EXISTING = json.loads((ROOT/'data/heroeswatch.json').read_text(encoding='utf-8'))['tables']
-if not (CACHE/'h5-chunks.json').exists() or not (CACHE/'homm5.txt').exists():
-    from pypdf import PdfReader
-    reader=PdfReader(CACHE/'homm5.pdf')
-    if not (CACHE/'homm5.txt').exists():
-        (CACHE/'homm5.txt').write_text('\n'.join(f'PAGE {i+1}\n'+p.extract_text() for i,p in enumerate(reader.pages)),encoding='utf-8')
-    if not (CACHE/'h5-chunks.json').exists():
-        extracted={}
-        for page in list(range(105,143))+list(range(160,182))+list(range(183,202))+list(range(259,270)):
-            chunks=[]
-            reader.pages[page-1].extract_text(visitor_text=lambda t,cm,tm,f,s:chunks.append([round(tm[4],2),round(tm[5],2),f.get('/BaseFont','') if f else '',s,t.strip()]) if t.strip() else None)
-            extracted[page]=chunks
-        (CACHE/'h5-chunks.json').write_text(json.dumps(extracted),encoding='utf-8')
-CHUNKS = json.loads((CACHE/'h5-chunks.json').read_text(encoding='utf-8'))
+CHUNKS = {}
+for pages in (range(105, 143), range(160, 182), range(183, 202), range(259, 270)):
+    for page in pages:
+        chunks = []
+
+        def collect_chunk(text, _cm, coords, font, size):
+            if text.strip():
+                base_font = font.get('/BaseFont', '') if font else ''
+                chunks.append([round(coords[4], 2), round(coords[5], 2), base_font, size, text.strip()])
+
+        reader.pages[page - 1].extract_text(visitor_text=collect_chunk)
+        CHUNKS[page] = chunks
 TABLES = {}
 
 def slug(s):
@@ -79,7 +80,7 @@ def clean(s):
     return s
 
 def chars(page):
-    return CHUNKS[str(page)]
+    return CHUNKS[page]
 
 # Every stat table has seven base and fourteen upgrade columns; the neutral
 # table has nine columns. Coordinate assignment preserves empty mana cells.
@@ -180,8 +181,7 @@ for creature in creatures:
         junction('CreatureUpgrade',slug(base['name'])+'.'+slug(name),BaseCreature_id='homm5.creature.'+slug(base['name']),UpgradedCreature_id=key)
 
 # Town dwelling-to-creature references, from the same manual's building entries.
-raw_text=(CACHE/'homm5.txt').read_text(encoding='utf-8')
-page_text={int(n):s for n,s in re.findall(r'PAGE (\d+)\n(.*?)(?=\nPAGE |\Z)',raw_text,re.S)}
+page_text = {page: reader.pages[page - 1].extract_text() for page in range(211, 243)}
 for building in EXISTING['Building']:
     if not building['_key'].startswith('homm5.') or building['Category']!='Dwelling':
         continue

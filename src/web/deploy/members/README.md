@@ -51,6 +51,8 @@ The [defensive review](SECURITY-REVIEW.md) describes the protections and the reg
 
 ## Configure or rehearse the application
 
+Keep each credential, SQLite snapshot and rollback directory in an operator- or root-owned path. The Unix checks use the system's `/usr/bin/id` and `/usr/bin/stat`. Custom macOS Allow ACLs require operator review before using the path.
+
 Store the application's Npgsql connection string in a private file. The file contents have the form below. Supply the web role's real SCRAM password only in the protected file. Use the same credentials mechanism for the separate migration connection file, with the migration role's password. Do not share either file or its contents in a review artifact. The app does not perform PostgreSQL schema changes at startup.
 
 ```text

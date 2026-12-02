@@ -14,10 +14,12 @@ internal static class Program
     internal const string FirstNickname = "PineArchivist";
     internal const string SecondNickname = "HarbourEditor";
     internal const string PreviousNickname = "MapArchivist";
+    internal const string UnicodeNickname = "ÉtoileArchivist";
     internal const string FirstForum = "Pine Archivist";
     internal const string SecondForum = "Harbour Editor & Guide";
     internal const string PrivateForum = "Private Fixture Lookout";
     private const string PostCutoverNickname = "NorthernRunner";
+    private const string RetiredNickname = "RetiredLighthouse";
 
     public static async Task Main(string[] args)
     {
@@ -74,6 +76,7 @@ internal static class Program
         var firstOriginal = store.GetPublicProfileForMember(first.Id)!.Handle;
         var secondOriginal = store.GetPublicProfileForMember(second.Id)!.Handle;
         Check(store.SetNickname(first.Id, PreviousNickname) == NicknameResult.Saved &&
+              store.SetNickname(first.Id, UnicodeNickname) == NicknameResult.Saved &&
               store.SetNickname(first.Id, FirstNickname) == NicknameResult.Saved &&
               store.SetNickname(second.Id, SecondNickname) == NicknameResult.Saved,
               "Synthetic member aliases are established.");
@@ -85,6 +88,8 @@ internal static class Program
 
         var retired = SignIn(store, "synthetic-retired-subject", "retired@example.test");
         var retiredHandle = store.GetPublicProfileForMember(retired.Id)!.Handle;
+        Check(store.SetNickname(retired.Id, RetiredNickname) == NicknameResult.Saved,
+            "The retired account owns a vanity address before its alias is reserved.");
         var pending = store.StartEmailChallenge("pending-transfer@example.test")
             ?? throw new InvalidOperationException("Could not seed a synthetic code.");
 
@@ -125,8 +130,10 @@ internal static class Program
         Check(first is not null && second is not null &&
               store.GetPublicProfileByHandle(state.FirstOriginalHandle) == first &&
               store.GetPublicProfileByHandle(PreviousNickname) == first &&
+              store.GetPublicProfileByHandle("e\u0301toilearchivist") == first &&
               store.GetPublicProfileByHandle(state.SecondOriginalHandle) == second &&
-              store.GetPublicProfileByHandle(state.RetiredHandle) is null,
+              store.GetPublicProfileByHandle(state.RetiredHandle) is null &&
+              store.GetPublicProfileByHandle(RetiredNickname) is null,
               "Canonical addresses, previous vanity aliases, generated aliases and retired aliases survive.");
         Check(store.GetSavedCommunityProfile(state.FirstId) == PrivateForum &&
               store.GetReputation(state.FirstId) is { LocalPoints: 50, Forum: { QualityPoints: -2, RedStars: 4 } } &&
@@ -146,6 +153,9 @@ internal static class Program
         var winners = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
             Task.Run(() => store.ConsumeEmailChallenge(challenge.Token, challenge.Code))));
         var created = winners.Single(member => member is not null)!;
+        Check(store.SetNickname(created.Id, RetiredNickname) == NicknameResult.Saved &&
+              store.GetPublicProfileByHandle(RetiredNickname) is null,
+              "A reused display nickname does not reopen a reserved public address.");
         Check(store.SetNickname(created.Id, PostCutoverNickname) == NicknameResult.Saved,
             "Exactly one successful OTP consumption creates a profile after cutover.");
         var peers = await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>

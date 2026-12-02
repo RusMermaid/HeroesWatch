@@ -79,11 +79,15 @@ Stronghold. The existing game, expansion and faction keys are reused.
 
 ## Reproduction
 
-Run `research-homm45.py` followed by `research-homm45-build.py` in
-`src/db/tools` with Python and pypdf available. The former caches source
-documents in the system temporary directory. The latter writes the two IV/V
-fragments without changing the cumulative bundle. Only factual labels and
-classifications enter the repository; source prose and PDF files stay outside it.
+From `src/db/tools`, run `python -B research-homm45.py` with pypdf available.
+It prints a JSON summary containing the private work directory in `cache`.
+Pass that directory to `python -B research-homm45-build.py --cache "<directory>"`
+to write the two IV/V fragments. The PDF must match the recorded hash, and
+the Heroes IV lists must match the documented building counts. To reuse a local
+copy of the same manual, pass `--manual "<PDF path>"` to the extractor. Keep the work
+directory outside the repository and remove it after both research commands
+that need it have finished. Only factual labels and classifications go into
+the fragments.
 The generated research fragments use the ignored paths
 `src/db/data/research/homm4-catalog.json` and
 `src/db/data/research/homm5-catalog.json` before merging into the cumulative bundle.

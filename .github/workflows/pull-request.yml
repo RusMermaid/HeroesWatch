@@ -1,0 +1,106 @@
+name: Pull request checks
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Select affected checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      website: ${{ steps.select.outputs.website }}
+      members: ${{ steps.select.outputs.members }}
+      catalog: ${{ steps.select.outputs.catalog }}
+      codeql: ${{ steps.select.outputs.codeql }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+      - name: Classify every changed path in the merge
+        id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MERGE: ${{ github.sha }}
+        run: |
+          # The merge tree includes the current base. Include both paths of a rename.
+          git diff --no-renames --name-only -z "$BASE" "$MERGE" -- > "$RUNNER_TEMP/changed-paths"
+          website=false members=false catalog=false codeql=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              README.md|LICENSE|docs/*.md|src/web/*.md) ;;
+              src/web/*) website=true; members=true; codeql=true ;;
+              src/db/*|.github/ci/postgres/*) catalog=true ;;
+              .github/workflows/website.yml) website=true; codeql=true ;;
+              .github/workflows/member-database.yml) members=true; codeql=true ;;
+              .github/workflows/database.yml) catalog=true; codeql=true ;;
+              .github/workflows/codeql.yml) codeql=true ;;
+              *) website=true; members=true; catalog=true; codeql=true ;;
+            esac
+          done < "$RUNNER_TEMP/changed-paths"
+          for check in website members catalog codeql; do
+            echo "$check=${!check}" >> "$GITHUB_OUTPUT"
+          done
+
+  website:
+    needs: changes
+    if: needs.changes.outputs.website == 'true'
+    uses: ./.github/workflows/website.yml
+
+  members:
+    needs: changes
+    if: needs.changes.outputs.members == 'true'
+    uses: ./.github/workflows/member-database.yml
+
+  catalog:
+    needs: changes
+    if: needs.changes.outputs.catalog == 'true'
+    uses: ./.github/workflows/database.yml
+
+  codeql:
+    needs: changes
+    if: needs.changes.outputs.codeql == 'true'
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/codeql.yml
+
+  required:
+    name: HeroesWatch required checks
+    if: always()
+    needs: [changes, website, members, catalog, codeql]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require success from every selected check
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          jobs = json.loads(os.environ["JOBS"])
+          selection = jobs["changes"]
+          if selection["result"] != "success":
+              raise SystemExit("Could not determine which checks are required")
+
+          for name in ("website", "members", "catalog", "codeql"):
+              selected = selection["outputs"][name]
+              expected = {"true": "success", "false": "skipped"}[selected]
+              actual = jobs[name]["result"]
+              print(f"{name}: {actual} (expected {expected})")
+              if actual != expected:
+                  raise SystemExit(1)
+          PY

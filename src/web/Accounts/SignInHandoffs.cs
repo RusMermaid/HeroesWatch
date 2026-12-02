@@ -15,33 +15,39 @@ internal sealed class SignInHandoffs : IDisposable
 {
     internal const string Flow = "flow";
     internal const string Provider = "provider";
-    private const int Capacity = 4096;
+    internal const string ProviderStart = "start";
     private const int MaxFileBytes = 24 * 1024;
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
     private readonly string directory;
+    private readonly string starts;
+    private readonly string continuations;
+    private readonly int startCapacity;
+    private readonly int continuationCapacity;
     private readonly IDataProtector protection;
     private readonly TimeProvider clock;
-    private readonly Lock gate = new();
+    private readonly Lock startGate = new();
+    private readonly Lock continuationGate = new();
     private readonly ITimer timer;
 
-    internal SignInHandoffs(string accountDirectory, IDataProtectionProvider provider, TimeProvider clock)
+    internal SignInHandoffs(string accountDirectory, IDataProtectionProvider provider, TimeProvider clock,
+        int startCapacity = 1024, int continuationCapacity = 3072)
     {
         directory = Path.Combine(accountDirectory, "handoffs");
-        if (OperatingSystem.IsWindows())
-            CreateWindowsDirectory(directory);
-        else
-            Directory.CreateDirectory(directory, PrivateFile | UnixFileMode.UserExecute);
-        var folder = new DirectoryInfo(directory);
-        if (folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || !PrivateFilePermissions.IsPrivate(folder))
-            throw new InvalidOperationException("Sign-in handoffs require a private, non-linked state directory.");
+        CreatePrivateDirectory(directory);
+        starts = Path.Combine(directory, "starts");
+        continuations = Path.Combine(directory, "continuations");
+        CreatePrivateDirectory(starts);
+        CreatePrivateDirectory(continuations);
+        this.startCapacity = startCapacity;
+        this.continuationCapacity = continuationCapacity;
         this.clock = clock;
         protection = provider.CreateProtector("HeroesWatch.ServerHandoffs.v1");
         SweepExpired();
         timer = clock.CreateTimer(_ => SweepExpired(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
     }
 
-    internal string? Save<T>(string purpose, T value, DateTimeOffset expires) where T : class
+    internal string? Save<T>(string purpose, T value, DateTimeOffset expires, Claim? replacing = null) where T : class
     {
         var now = clock.GetUtcNow();
         if (expires <= now || expires - now > SignInLifetime.Duration)
@@ -54,16 +60,21 @@ internal sealed class SignInHandoffs : IDisposable
         if (payload.Length > MaxFileBytes)
             return null;
 
-        lock (gate)
+        var initial = purpose == ProviderStart;
+        var pool = initial ? starts : continuations;
+        var capacity = initial ? startCapacity : continuationCapacity;
+        lock (initial ? startGate : continuationGate)
         {
             try
             {
-                // FileShare.None also serializes admission between briefly overlapping app processes.
-                using var admission = OpenPrivate(Path.Combine(directory, ".admission"), FileMode.OpenOrCreate);
-                if (Directory.EnumerateFiles(directory, "*.state*").Take(Capacity).Count() >= Capacity)
+                // A proof already held by this request can be replaced one-for-one in the same pool.
+                var alreadyAdmitted = replacing?.UseSlot(pool) == true;
+                using var admission = alreadyAdmitted ? null : OpenPrivate(Path.Combine(pool, ".admission"), FileMode.OpenOrCreate);
+                if (!alreadyAdmitted && Directory.EnumerateFiles(pool, "*.state*").Take(capacity).Count() >= capacity)
                     return null;
                 using var record = OpenPrivate(path, FileMode.CreateNew);
                 record.Write(payload);
+                record.Flush(flushToDisk: true);
                 return reference;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -75,20 +86,49 @@ internal sealed class SignInHandoffs : IDisposable
 
     internal T? Read<T>(string purpose, string? reference, bool consume = false) where T : class
     {
-        if (PathFor(purpose, reference) is not { } path)
+        if (!consume)
+        {
+            if (Find(purpose, reference) is not { } path)
+                return null;
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                return ReadFile<T>(path, file);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+        using var claim = Hold<T>(purpose, reference, out var value);
+        return claim?.Consume() == true ? value : null;
+    }
+
+    internal Claim? Hold<T>(string purpose, string? reference, out T? value) where T : class
+    {
+        value = null;
+        if (Find(purpose, reference) is not { } path)
             return null;
-        string? claimed = null;
+        FileStream? file = null;
         try
         {
-            if (consume)
-            {
-                // A second request bearing the same reference can never claim a second copy.
-                var destination = path + ".used";
-                File.Move(path, destination);
-                claimed = destination;
-            }
-            using var file = new FileStream(claimed ?? path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (file.Length is <= 0 or > MaxFileBytes)
+            file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            value = ReadFile<T>(path, file);
+            if (value is null)
+                return null;
+            var claim = new Claim(path, file);
+            file = null;
+            return claim;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+        finally { file?.Dispose(); }
+    }
+
+    private T? ReadFile<T>(string path, FileStream file) where T : class
+    {
+        try
+        {
+            if (file.Length is <= 0 or > MaxFileBytes || File.Exists(path + ".revoked"))
                 return null;
             var bytes = new byte[checked((int)file.Length)];
             file.ReadExactly(bytes);
@@ -99,17 +139,38 @@ internal sealed class SignInHandoffs : IDisposable
         {
             return null;
         }
-        finally
-        {
-            if (claimed is not null)
-                TryDelete(claimed);
-        }
     }
 
     internal void Remove(string purpose, string? reference)
     {
-        if (PathFor(purpose, reference) is { } path)
-            TryDelete(path);
+        if (PathFor(purpose, reference) is not { } path)
+            return;
+        RemoveRecord(path);
+        if (purpose != ProviderStart)
+            RemoveRecord(Path.Combine(directory, Path.GetFileName(path)));
+    }
+
+    private static void RemoveRecord(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (!File.Exists(path))
+                return;
+            // Windows won't unlink an exclusively held file. A reset still cancels that reference.
+            try { using var marker = OpenPrivate(path + ".revoked", FileMode.OpenOrCreate); }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private string? Find(string purpose, string? reference)
+    {
+        if (PathFor(purpose, reference) is not { } path)
+            return null;
+        if (File.Exists(path) || purpose == ProviderStart)
+            return path;
+        // A pre-upgrade reference stays valid for its original five-minute lifetime.
+        return Path.Combine(directory, Path.GetFileName(path));
     }
 
     private string? PathFor(string purpose, string? reference)
@@ -119,7 +180,7 @@ internal sealed class SignInHandoffs : IDisposable
             ticks <= clock.GetUtcNow().UtcTicks)
             return null;
         var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(reference)));
-        return Path.Combine(directory, $"{reference[..16]}-{purpose}-{digest}.state");
+        return Path.Combine(purpose == ProviderStart ? starts : continuations, $"{reference[..16]}-{purpose}-{digest}.state");
     }
 
     private ITimeLimitedDataProtector Protector(string path) =>
@@ -131,6 +192,17 @@ internal sealed class SignInHandoffs : IDisposable
         if (!OperatingSystem.IsWindows())
             options.UnixCreateMode = PrivateFile;
         return new FileStream(path, options);
+    }
+
+    private static void CreatePrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            CreateWindowsDirectory(path);
+        else
+            Directory.CreateDirectory(path, PrivateFile | UnixFileMode.UserExecute);
+        var folder = new DirectoryInfo(path);
+        if (folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || !PrivateFilePermissions.IsPrivate(folder))
+            throw new InvalidOperationException("Sign-in handoffs require a private, non-linked state directory.");
     }
 
     [SupportedOSPlatform("windows")]
@@ -150,10 +222,17 @@ internal sealed class SignInHandoffs : IDisposable
 
     private void SweepExpired()
     {
+        SweepExpired(directory);
+        SweepExpired(starts);
+        SweepExpired(continuations);
+    }
+
+    private void SweepExpired(string pathToSweep)
+    {
         try
         {
             var now = clock.GetUtcNow().UtcTicks;
-            foreach (var path in Directory.EnumerateFiles(directory, "*.state*"))
+            foreach (var path in Directory.EnumerateFiles(pathToSweep, "*.state*"))
             {
                 var name = Path.GetFileName(path);
                 if (name.Length > 16 && long.TryParse(name.AsSpan(0, 16), NumberStyles.HexNumber,
@@ -174,4 +253,45 @@ internal sealed class SignInHandoffs : IDisposable
     }
 
     public void Dispose() => timer.Dispose();
+
+    // An exclusive handle is also released by the OS on process termination. Until Consume,
+    // the previous encrypted proof remains intact and can be retried after a failed send.
+    internal sealed class Claim(string path, FileStream lease) : IDisposable
+    {
+        private bool consumed;
+        private bool slotUsed;
+        private bool disposed;
+
+        internal bool UseSlot(string pool)
+        {
+            if (disposed || slotUsed || Path.GetDirectoryName(path) != pool || !File.Exists(path) || File.Exists(path + ".revoked"))
+                return false;
+            slotUsed = true;
+            return true;
+        }
+
+        internal bool Consume()
+        {
+            if (disposed || consumed || !File.Exists(path) || File.Exists(path + ".revoked"))
+                return false;
+            try
+            {
+                lease.SetLength(0);
+                lease.Flush(flushToDisk: true);
+                consumed = true;
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        }
+
+        public void Dispose()
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            lease.Dispose();
+            if (consumed || File.Exists(path + ".revoked"))
+                TryDelete(path);
+        }
+    }
 }

@@ -6,10 +6,7 @@ on:
     paths:
       - "src/web/**"
       - ".github/workflows/website.yml"
-  pull_request:
-    paths:
-      - "src/web/**"
-      - ".github/workflows/website.yml"
+  workflow_call:
 
 permissions:
   contents: read
@@ -34,6 +31,8 @@ jobs:
         run: dotnet build src/web/HeroesWatch.sln --configuration Release --no-restore
       - name: Publish portable application
         run: dotnet publish src/web/HeroesWatch.Web.csproj --configuration Release --no-build --no-self-contained --output "${{ runner.temp }}/heroeswatch-web"
+      - name: Check the native SQLite version
+        run: dotnet run --project src/web/tests/ReputationChecks/ReputationChecks.csproj --configuration Release -- --sqlite-version
       - name: Check published site navigation
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} src/web/tests/game_navigation.py "${{ runner.temp }}/heroeswatch-web"
       - name: Exercise published account sign-in

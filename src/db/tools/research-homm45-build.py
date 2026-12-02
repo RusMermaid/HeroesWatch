@@ -6,10 +6,13 @@ See data/homm4-catalog.sources.md and data/homm5-catalog.sources.md.
 import json
 from pathlib import Path
 import re
-import tempfile
+
+from research_homm45_inputs import cache_argument, read_h4_buildings, read_h5_extracted
 
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = Path(tempfile.gettempdir()) / 'heroeswatch-homm45-research'
+CACHE = cache_argument(__doc__)
+H4_BUILDINGS = read_h4_buildings(CACHE)
+H5_EXTRACTED = read_h5_extracted(CACHE)
 SCHEMA = {t['name']: t for t in json.loads((ROOT/'schema/heroeswatch.schema.json').read_text())['tables']}
 OUT = ROOT/'data/research'
 OUT.mkdir(exist_ok=True)
@@ -79,7 +82,7 @@ for hero_class,names in rosters.items():
         add(h4,'Hero',catalog('Hero',4,name,HeroClass_id=f'homm4.heroclass.{slug(class_overrides.get(name,hero_class))}', release='tgs' if name in tgs else 'wow' if name in wow else 'base'))
 
 factions4={'life':'haven','order':'academy','death':'necropolis','chaos':'asylum','nature':'preserve','might':'stronghold'}
-for alignment,items in json.loads((CACHE/'h4-buildings.json').read_text()).items():
+for alignment,items in H4_BUILDINGS.items():
     dwelling_index=0
     faction=factions4[alignment]
     for item in items:
@@ -145,9 +148,8 @@ for faction,(cls,arch,skill,alignment,stats,growth) in classes5.items():
     values.update(zip(['AttackGrowthPct','DefenseGrowthPct','SpellPowerGrowthPct','KnowledgeGrowthPct'],growth))
     add(h5,'HeroClassHOMM5',row('HeroClassHOMM5',cl['_key'],Faction_id=fac['_key'],RacialSkill_id=sk['_key'],**values))
 
-extracted=json.loads((CACHE/'h5-extracted.json').read_text())
 hero_by_key={}
-for item in extracted['heroes']:
+for item in H5_EXTRACTED['heroes']:
     key=(item['faction'],item['name'])
     previous=hero_by_key.get(key)
     if previous and not previous['campaign']:
@@ -215,7 +217,7 @@ for name,variants in groups.items():
     add(h5,'HeroHOMM5',detail)
 
 numbers={'one':1,'two':2,'three':3,'four':4,'five':5}
-for item in extracted['buildings']:
+for item in H5_EXTRACTED['buildings']:
     name=item['name']; faction=item['faction']
     magic=re.fullmatch('Magic Guild level (one|two|three|four|five)',name)
     cat='Dwelling' if item['dwellingTier'] else 'Grail' if item['grail'] else 'MageGuild' if magic else 'Hall' if name in ['Village Hall','Town Hall','City Hall','Capitol'] else 'Fortification' if name in ['Fort','Citadel','Castle'] else 'Economy' if name in ['Marketplace','Resource Silo'] else 'Special'
@@ -223,7 +225,7 @@ for item in extracted['buildings']:
     add(h5,'Building',r)
     add(h5,'BuildingHOMM5',row('BuildingHOMM5',r['_key'],Faction_id=f'homm5.faction.{slug(faction)}',TownLevelRequired=item['townLevel'],DwellingTier=item['dwellingTier'],MageGuildLevel=numbers[magic[1]] if magic else None))
 
-for index,name in enumerate(extracted['dwellings']):
+for index,name in enumerate(H5_EXTRACTED['dwellings']):
     faction=None if index<2 else ['Academy','Dungeon','Fortress','Haven','Inferno','Necropolis','Stronghold','Sylvan'][(index-2)//4]
     r=catalog('AdventureObject',5,name,release=release5(faction),Description=f'Adventure-map recruitment dwelling associated with {faction}.' if faction else 'Adventure-map recruitment site.')
     add(h5,'AdventureObject',r)

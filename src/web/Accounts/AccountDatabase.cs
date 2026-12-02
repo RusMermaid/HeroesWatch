@@ -42,7 +42,8 @@ public sealed partial class AccountStore
         {
             var target = AccountPaths.ResolveOutsideWebRoot(file, environment);
             var credential = new FileInfo(target);
-            if (!credential.Exists || credential.Length is 0 or > 65_536 || !PrivateFilePermissions.IsPrivate(credential))
+            if (!credential.Exists || credential.Length is 0 or > 65_536 || !PrivateFilePermissions.IsPrivate(credential) ||
+                (!OperatingSystem.IsWindows() && !PrivateFilePermissions.IsPrivate(new FileInfo(file))))
                 throw new InvalidOperationException("Supply a private, owner-readable PostgreSQL member credential file.");
             return ForPostgreSql(directory, File.ReadAllText(target).Trim(), founderMemberId: founder,
                 operatorCommand: operatorCommand);
@@ -88,19 +89,69 @@ public sealed partial class AccountStore
             SELECT v.version, current_database(), current_user,
                    (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR
                     EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members a WHERE a.member = r.oid)),
-                   (has_database_privilege(current_user, current_database(), 'CREATE,TEMP') OR
-                    COALESCE(has_schema_privilege(current_user, to_regnamespace('public'), 'CREATE'), FALSE) OR
-                    has_schema_privilege(current_user, 'member_private', 'CREATE') OR
-                    has_schema_privilege(current_user, 'member_public', 'CREATE'))
+                   (d.datdba = r.oid OR has_database_privilege(d.oid, 'CREATE,TEMP,CONNECT WITH GRANT OPTION') OR
+                    EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n
+                            WHERE n.nspname IN ('pg_catalog', 'public', 'member_private', 'member_public')
+                              AND (n.nspowner = r.oid OR has_schema_privilege(n.oid, 'CREATE,USAGE WITH GRANT OPTION'))))
             FROM member_private.schema_version v
-            JOIN pg_catalog.pg_roles r ON r.rolname = current_user;
+            JOIN pg_catalog.pg_roles r ON r.rolname = current_user
+            JOIN pg_catalog.pg_database d ON d.datname = current_database();
             """);
-        using var row = check.ExecuteReader();
-        if (!row.Read() || row.GetInt32(0) != 1 || row.GetString(1) != PostgresDatabase || row.GetBoolean(3))
-            throw new InvalidOperationException("The PostgreSQL member schema or role is unsuitable.");
-        var role = row.GetString(2);
-        if (!(role == RuntimeRole && !row.GetBoolean(4) || operatorCommand && role == MigrationRole) || row.Read())
-            throw new InvalidOperationException("The PostgreSQL member schema or role is unsuitable.");
+        string role;
+        using (var row = check.ExecuteReader())
+        {
+            if (!row.Read() || row.GetInt32(0) != 1 || row.GetString(1) != PostgresDatabase || row.GetBoolean(3))
+                throw new InvalidOperationException("The PostgreSQL member schema or role is unsuitable.");
+            role = row.GetString(2);
+            if (!(role == RuntimeRole && !row.GetBoolean(4) || operatorCommand && role == MigrationRole) || row.Read())
+                throw new InvalidOperationException("The PostgreSQL member schema or role is unsuitable.");
+        }
+
+        if (role == RuntimeRole)
+            CheckRuntimeGrants(connection);
+    }
+
+    private static void CheckRuntimeGrants(DbConnection connection)
+    {
+        // Schema v1's permitted runtime grants (deploy/members/001-schema.sql). Table-level grants
+        // also apply to all columns. Only two tables allow UPDATE solely on a named column.
+        using var check = Command(connection, null, """
+            WITH permitted (relation, table_privileges, update_column) AS (VALUES
+                ('member_private.schema_version'::regclass, '{SELECT}'::text[], NULL::name),
+                ('member_private.member_statuses',         '{SELECT}',                    NULL),
+                ('member_private.reputation_awards',       '{SELECT}',                    NULL),
+                ('member_private.members',                 '{SELECT,INSERT}',             NULL),
+                ('member_private.external_logins',         '{SELECT,INSERT}',             NULL),
+                ('member_private.member_nicknames',        '{SELECT,INSERT,UPDATE}',      NULL),
+                ('member_private.member_forum_reputation', '{SELECT,INSERT,UPDATE}',      NULL),
+                ('member_private.saved_community_profiles','{SELECT,INSERT,UPDATE,DELETE}',NULL),
+                ('member_private.community_roster',        '{SELECT}',                    'claimed_member_id'),
+                ('member_private.email_challenges',        '{SELECT,INSERT,DELETE}',      'attempts_left'),
+                ('member_private.email_issuance',          '{SELECT,INSERT,DELETE}',      NULL),
+                ('member_public.member_public_profiles',   '{SELECT,INSERT,UPDATE}',      NULL),
+                ('member_public.member_public_handles',    '{SELECT,INSERT}',             NULL)
+            )
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                LEFT JOIN permitted p ON p.relation = c.oid AND c.relkind = 'r'
+                WHERE n.nspname IN ('member_private', 'member_public')
+                  AND (pg_has_role(c.relowner, 'USAGE') OR EXISTS (
+                      SELECT 1 FROM (
+                          SELECT c.relacl AS acl, NULL::name AS column_name
+                          UNION ALL
+                          SELECT a.attacl, a.attname FROM pg_catalog.pg_attribute a
+                          WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL
+                      ) entries
+                      CROSS JOIN LATERAL pg_catalog.aclexplode(entries.acl) g
+                      WHERE CASE WHEN g.grantee = 0 THEN TRUE ELSE pg_has_role(g.grantee, 'USAGE') END
+                        AND (g.is_grantable OR (g.privilege_type = ANY(p.table_privileges) OR
+                             g.privilege_type = 'UPDATE' AND entries.column_name = p.update_column) IS NOT TRUE)
+                  ))
+            );
+            """);
+        if (check.ExecuteScalar() is not false)
+            throw new InvalidOperationException("The PostgreSQL member runtime role has unexpected privileges.");
     }
 
     private DbConnection Open()

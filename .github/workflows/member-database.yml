@@ -6,10 +6,7 @@ on:
     paths:
       - "src/web/**"
       - ".github/workflows/member-database.yml"
-  pull_request:
-    paths:
-      - "src/web/**"
-      - ".github/workflows/member-database.yml"
+  workflow_call:
 
 permissions:
   contents: read

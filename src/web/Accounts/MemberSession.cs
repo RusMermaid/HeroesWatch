@@ -18,16 +18,29 @@ internal sealed record AccountFlow(string? Nonce = null, string? Provider = null
     public override string ToString() => nameof(AccountFlow);
 }
 
-public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEnvironment environment, AccountStore store,
-    TimeProvider? clock = null) : IDisposable
+public sealed class MemberSession : IDisposable
 {
     internal const string NoticeKey = "HeroesWatch.AccountNotice";
     private const string SessionClaim = "hw:sid";
     private const string NonceProperty = "hw:flow";
     private const string OwnerProperty = "hw:owner";
     private const string SessionProperty = "hw:session";
-    private readonly TimeProvider time = clock ?? TimeProvider.System;
-    private readonly SignInHandoffs handoffs = new(store.DataDirectory, protection, clock ?? TimeProvider.System);
+    private readonly TimeProvider time;
+    private readonly SignInHandoffs handoffs;
+    private readonly IWebHostEnvironment environment;
+    private readonly AccountStore store;
+
+    public MemberSession(IDataProtectionProvider protection, IWebHostEnvironment environment, AccountStore store,
+        TimeProvider? clock = null) : this(environment, store, clock ?? TimeProvider.System,
+            new SignInHandoffs(store.DataDirectory, protection, clock ?? TimeProvider.System)) { }
+
+    internal MemberSession(IWebHostEnvironment environment, AccountStore store, TimeProvider time, SignInHandoffs handoffs)
+    {
+        this.environment = environment;
+        this.store = store;
+        this.time = time;
+        this.handoffs = handoffs;
+    }
 
     internal static string? MemberId(ClaimsPrincipal user) => user.FindFirstValue(ClaimTypes.NameIdentifier);
 
@@ -79,49 +92,93 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
         {
             return null;
         }
-        var flow = handoffs.Read<AccountFlow>(SignInHandoffs.Flow, value);
-        return flow is null ? null : flow with { ExpiresAt = Deadline(value), Reference = value };
+        var (purpose, key) = FlowKey(value);
+        var flow = handoffs.Read<AccountFlow>(purpose, key);
+        return flow is null ? null : flow with { ExpiresAt = Deadline(key!), Reference = value };
     }
+
+    private static (string Purpose, string? Key) FlowKey(string? reference) =>
+        reference?.StartsWith("s.", StringComparison.Ordinal) == true
+            ? (SignInHandoffs.ProviderStart, reference[2..]) : (SignInHandoffs.Flow, reference);
 
     // ReadFlow only calls this after authenticating the purpose-bound server record and deadline.
     private static DateTimeOffset Deadline(string reference) =>
         new(Convert.ToInt64(reference[..16], 16), TimeSpan.Zero);
 
-    internal bool SaveFlow(HttpContext context, AccountFlow flow, DateTimeOffset expiry, AccountFlow? replace = null)
+    internal bool SaveFlow(HttpContext context, AccountFlow flow, DateTimeOffset expiry, AccountFlow? replace = null,
+        SignInHandoffs.Claim? admittedProvider = null)
     {
-        var remaining = expiry - time.GetUtcNow();
-        if (remaining <= TimeSpan.Zero || remaining > SignInLifetime.Duration)
+        using var reservation = PrepareFlow(context, flow, expiry, replace, admittedProvider);
+        return reservation?.Publish() == true;
+    }
+
+    internal PreparedFlow? PrepareFlow(HttpContext context, AccountFlow flow, DateTimeOffset expiry,
+        AccountFlow? replace, SignInHandoffs.Claim? admittedProvider = null)
+    {
+        SignInHandoffs.Claim? previous = null;
+        if (replace?.Reference is { } old)
         {
-            ClearFlow(context);
-            return false;
+            var (oldPurpose, oldKey) = FlowKey(old);
+            previous = handoffs.Hold<AccountFlow>(oldPurpose, oldKey, out _);
+            if (previous is null)
+                return null;
         }
-        if (handoffs.Save(SignInHandoffs.Flow, flow, expiry) is not { } reference)
-            return false;
-        if (replace?.Reference is { } previous)
+        try
         {
-            if (handoffs.Read<AccountFlow>(SignInHandoffs.Flow, previous, consume: true) is null)
-            {
-                handoffs.Remove(SignInHandoffs.Flow, reference);
+            var purpose = flow.Nonce is not null ? SignInHandoffs.ProviderStart : SignInHandoffs.Flow;
+            var key = handoffs.Save(purpose, flow, expiry, admittedProvider ?? previous);
+            if (key is null)
+                return null;
+            var reservation = new PreparedFlow(this, context, purpose, key, expiry, previous);
+            previous = null; // The reservation now owns the old proof until delivery succeeds or fails.
+            return reservation;
+        }
+        finally { previous?.Dispose(); }
+    }
+
+    internal sealed class PreparedFlow(MemberSession session, HttpContext context, string purpose, string key,
+        DateTimeOffset expiry, SignInHandoffs.Claim? previous) : IDisposable
+    {
+        private bool published;
+
+        internal bool Publish()
+        {
+            var remaining = expiry - session.time.GetUtcNow();
+            if (published || remaining <= TimeSpan.Zero || (previous is not null && !previous.Consume()))
                 return false;
-            }
+            var name = session.CookieName(context, "Flow");
+            if (previous is null)
+                session.RemoveFlowReference(context.Request.Cookies[name]);
+            var reference = purpose == SignInHandoffs.ProviderStart ? "s." + key : key;
+            context.Response.Cookies.Append(name, reference, session.CookieSettings(context, remaining));
+            published = true;
+            return true;
         }
-        else
+
+        public void Dispose()
         {
-            handoffs.Remove(SignInHandoffs.Flow, context.Request.Cookies[CookieName(context, "Flow")]);
+            if (!published)
+                session.handoffs.Remove(purpose, key);
+            previous?.Dispose();
         }
-        context.Response.Cookies.Append(CookieName(context, "Flow"), reference, CookieSettings(context, remaining));
-        return true;
+    }
+
+    private void RemoveFlowReference(string? reference)
+    {
+        var (purpose, key) = FlowKey(reference);
+        handoffs.Remove(purpose, key);
     }
 
     internal void ClearFlow(HttpContext context)
     {
-        handoffs.Remove(SignInHandoffs.Flow, context.Request.Cookies[CookieName(context, "Flow")]);
+        RemoveFlowReference(context.Request.Cookies[CookieName(context, "Flow")]);
         context.Response.Cookies.Delete(CookieName(context, "Flow"), CookieSettings(context, TimeSpan.Zero));
     }
 
     internal bool ConsumeFlow(HttpContext context, AccountFlow flow)
     {
-        if (handoffs.Read<AccountFlow>(SignInHandoffs.Flow, flow.Reference, consume: true) is null)
+        var (purpose, key) = FlowKey(flow.Reference);
+        if (handoffs.Read<AccountFlow>(purpose, key, consume: true) is null)
             return false;
         context.Response.Cookies.Delete(CookieName(context, "Flow"), CookieSettings(context, TimeSpan.Zero));
         return true;
@@ -130,8 +187,15 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
     internal string? StoreExternal(ExternalIdentity identity, DateTimeOffset expires) =>
         handoffs.Save(SignInHandoffs.Provider, identity, expires);
 
-    internal ExternalIdentity? ConsumeExternal(string? reference) =>
-        handoffs.Read<ExternalIdentity>(SignInHandoffs.Provider, reference, consume: true);
+    internal SignInHandoffs.Claim? TakeExternal(string? reference, out ExternalIdentity? identity)
+    {
+        var claim = handoffs.Hold(SignInHandoffs.Provider, reference, out identity);
+        if (claim?.Consume() == true)
+            return claim;
+        claim?.Dispose();
+        identity = null;
+        return null;
+    }
 
     // This quiet period is for the browser; issuance limits in the store also apply across browsers.
     internal bool RecentlyRequested(HttpContext context) =>
@@ -158,8 +222,11 @@ public sealed class MemberSession(IDataProtectionProvider protection, IWebHostEn
             properties.Items[OwnerProperty] = MemberId(context.User);
             properties.Items[SessionProperty] = context.User.FindFirstValue(SessionClaim);
         }
-        if (!SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme), expiry))
+        var previous = ReadFlow(context);
+        if (!SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme), expiry, previous))
             return new LocalRedirectResult(link ? "/account?status=provider-error" : "/login?error=external");
+        if (previous?.Token is { } token)
+            store.CancelEmailChallenge(token);
         return new ChallengeResult(provider.Scheme, properties);
     }
 

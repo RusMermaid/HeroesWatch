@@ -1,14 +1,12 @@
 name: Database contract
 
 on:
-  pull_request:
-    paths:
-      - "src/db/**"
-      - ".github/workflows/database.yml"
+  workflow_call:
   push:
     branches: [main]
     paths:
       - "src/db/**"
+      - ".github/ci/postgres/**"
       - ".github/workflows/database.yml"
   workflow_dispatch:
 
@@ -25,10 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       - name: Verify deterministic schema artifacts
         run: >-
           node src/db/tools/generate.mjs
@@ -59,25 +60,22 @@ jobs:
       fail-fast: false
       matrix:
         postgres: ["16", "18"]
-    services:
-      postgres:
-        image: postgres:${{ matrix.postgres }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - name: Start the pinned catalog test database
+        env:
+          PG_MAJOR: ${{ matrix.postgres }}
+        run: |
+          compose=(docker compose -f .github/ci/postgres/common.yaml -f ".github/ci/postgres/$PG_MAJOR/compose.yaml")
+          "${compose[@]}" up --detach --wait --wait-timeout 90
+          version=$("${compose[@]}" exec -T postgres psql -U postgres -Atc 'SHOW server_version_num')
+          test "$((version / 10000))" = "$PG_MAJOR"
       - name: Run isolated full-schema and full-catalog regression suite
         env:
           HW_TEST_POSTGRES: "1"

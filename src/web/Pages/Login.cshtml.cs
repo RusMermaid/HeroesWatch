@@ -32,7 +32,11 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         return Show(session.ReadFlow(HttpContext), message);
     }
 
-    public async Task<IActionResult> OnPostSendCodeAsync(CancellationToken cancellationToken)
+    public Task<IActionResult> OnPostSendCodeAsync(CancellationToken cancellationToken) =>
+        IssueCodeAsync(mail.TrySendCodeAsync, cancellationToken);
+
+    internal async Task<IActionResult> IssueCodeAsync(Func<string, string, CancellationToken, Task<bool>> submit,
+        CancellationToken cancellationToken)
     {
         if (User.Identity?.IsAuthenticated == true)
         {
@@ -69,33 +73,27 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             return Show(flow, "A new code is unavailable right now. Please wait before trying again.");
         }
-        session.MarkRequest(HttpContext);
-
-        bool sent;
-        try
-        {
-            sent = await mail.TrySendCodeAsync(challenge.Email, challenge.Code, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            store.CancelEmailChallenge(challenge.Token);
-            throw;
-        }
-        if (!sent)
-        {
-            store.CancelEmailChallenge(challenge.Token);
-            return Show(flow, "We could not send a code. Please try again later.");
-        }
-
         // Only an explicitly confirmed provider proof can accompany this mailbox challenge.
         var next = new AccountFlow(Provider: flow?.Subject is null ? null : flow.Provider,
             Subject: flow?.Subject, Email: challenge.Email, Token: challenge.Token);
-        if (!session.SaveFlow(HttpContext, next, challenge.ExpiresAt, flow))
+        var published = false;
+        try
         {
-            store.CancelEmailChallenge(challenge.Token);
-            return Show(null, "This sign-in expired. Please start again.");
+            using var reservation = session.PrepareFlow(HttpContext, next, challenge.ExpiresAt, flow);
+            if (reservation is null)
+                return Show(flow, "A new code is unavailable right now. Please try again later.");
+            session.MarkRequest(HttpContext);
+            if (!await submit(challenge.Email, challenge.Code, cancellationToken))
+                return Show(flow, "We could not send a code. Please try again later.");
+
+            published = reservation.Publish();
+            return published ? RedirectToPage("/Login") : Show(null, "This sign-in expired. Please start again.");
         }
-        return RedirectToPage("/Login");
+        finally
+        {
+            if (!published)
+                store.CancelEmailChallenge(challenge.Token);
+        }
     }
 
     public async Task<IActionResult> OnPostVerifyAsync()
@@ -149,14 +147,13 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             return Show(session.ReadFlow(HttpContext), "This sign-in provider is currently unavailable.");
         }
-        CancelPendingCode();
         return session.ChallengeProvider(HttpContext, available, link: false);
     }
 
     public async Task<IActionResult> OnGetExternalCompleteAsync()
     {
         var result = await HttpContext.AuthenticateAsync(ExternalSignIn.CookieScheme);
-        var identity = ExternalSignIn.ConsumeIdentity(result, session);
+        using var admitted = ExternalSignIn.TakeIdentity(result, session, out var identity);
         var flow = session.ReadFlow(HttpContext);
         await HttpContext.SignOutAsync(ExternalSignIn.CookieScheme);
         if (identity is null || flow is null || result.Properties is null ||
@@ -195,7 +192,8 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         {
             var pending = new AccountFlow(Provider: identity.Provider, Subject: identity.Subject,
                 Email: AccountStore.NormalizeEmail(identity.Email));
-            return session.SaveFlow(HttpContext, pending, flow.ExpiresAt) ? RedirectToPage("/Login") : ProviderFailure();
+            return session.SaveFlow(HttpContext, pending, flow.ExpiresAt, admittedProvider: admitted)
+                ? RedirectToPage("/Login") : ProviderFailure();
         }
         return ProviderFailure();
     }
