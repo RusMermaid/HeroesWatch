@@ -1,10 +1,15 @@
 using System.Security.Claims;
 using System.Text;
 using HeroesWatch.Web.Accounts;
+using HeroesWatch.Web.Pages;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Abstractions;
 using static HeroesWatch.ReputationChecks.Program;
 
 namespace HeroesWatch.ReputationChecks;
@@ -29,7 +34,7 @@ internal static class AuthPrivacyChecks
                 "The external proof exposes only a deadline and random reference.");
             Expect(first.Read<ExternalIdentity>(SignInHandoffs.Flow, providerReference) is null,
                 "A provider handoff cannot be used as a mailbox or challenge flow.");
-            var state = Directory.GetFiles(Path.Combine(directory, "handoffs"), "*.state").Single();
+            var state = Directory.GetFiles(Path.Combine(directory, "handoffs", "continuations"), "*.state").Single();
             var bytes = await File.ReadAllBytesAsync(state);
             Expect(!Path.GetFileName(state).Contains(providerReference, StringComparison.Ordinal) &&
                 bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(Subject)) == -1 &&
@@ -38,12 +43,14 @@ internal static class AuthPrivacyChecks
             if (!OperatingSystem.IsWindows())
                 Expect(File.GetUnixFileMode(state) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
                     "A private handoff file is owned and readable by the service account only.");
+            // The immediately preceding release stored this identical purpose-bound payload in the flat directory.
+            File.Move(state, Path.Combine(directory, "handoffs", Path.GetFileName(state)));
         }
 
         using (var restarted = new SignInHandoffs(directory, DataProtectionProvider.Create(keys), clock))
         {
             Expect(restarted.Read<ExternalIdentity>(SignInHandoffs.Provider, providerReference) == identity,
-                "A fresh process can recover an unexpired proof from the same protected state and key ring.");
+                "A fresh process can recover a pre-upgrade proof within its original deadline and key ring.");
             var claims = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
                 restarted.Read<ExternalIdentity>(SignInHandoffs.Provider, providerReference, consume: true))));
             Expect(claims.Count(candidate => candidate == identity) == 1,
@@ -77,6 +84,7 @@ internal static class AuthPrivacyChecks
         Expect(session.ReadFlow(Request(FlowCookie(pending))) is null,
             "The exact five-minute boundary expires the proof even if the browser retains its cookie.");
         CheckLegacySession();
+        await CheckAdmissionAsync(Path.Combine(directory, "admission"), provider);
 
         if (!OperatingSystem.IsWindows())
         {
@@ -94,6 +102,101 @@ internal static class AuthPrivacyChecks
             }
             throw new InvalidOperationException("A pre-existing shared handoff directory must be rejected.");
         }
+    }
+
+    private static async Task CheckAdmissionAsync(string directory, IDataProtectionProvider protection)
+    {
+        var clock = new FixtureClock();
+        var store = new AccountStore(directory, clock);
+        store.Initialize();
+        var state = new SignInHandoffs(directory, protection, clock, startCapacity: 1, continuationCapacity: 1);
+        using var session = new MemberSession(new FixtureEnvironment(), store, clock, state);
+        var google = new ExternalProvider("Google", "Google", "/signin-google");
+        var first = Request();
+        Expect(session.ChallengeProvider(first, google, link: false) is ChallengeResult,
+            "The first provider start enters its own pool.");
+        Expect(session.ChallengeProvider(Request(), google, link: false) is LocalRedirectResult,
+            "The synthetic single-slot startup pool is full.");
+        var firstKey = FlowCookie(first);
+        var started = session.ReadFlow(Request(firstKey))!;
+        var external = session.StoreExternal(new ExternalIdentity("Google", Subject, Email, false), started.ExpiresAt);
+        Expect(external is not null, "A full provider-start pool leaves capacity for its validated callback.");
+        using (var admitted = session.TakeExternal(external, out var identity))
+        {
+            Expect(admitted is not null && identity?.Subject == Subject &&
+                session.TakeExternal(external, out _) is null, "A claimed callback is single use.");
+            var callback = Request(firstKey);
+            Expect(session.ConsumeFlow(callback, started), "The separate challenge retains its one-use nonce check.");
+            Expect(session.SaveFlow(callback, new AccountFlow(Provider: "Google", Subject: Subject, Email: Email),
+                started.ExpiresAt, admittedProvider: admitted), "Mailbox proof inherits an already-admitted callback slot.");
+            firstKey = FlowCookie(callback);
+        }
+
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Accounts:Mail:Host"] = "127.0.0.1", ["Accounts:Mail:FromAddress"] = "sender@example.test",
+            ["Accounts:Mail:Username"] = "fixture", ["Accounts:Mail:Password"] = "fixture"
+        }).Build();
+        var mail = new SignInMail(configuration, NullLogger<SignInMail>.Instance);
+        LoginModel Page(DefaultHttpContext context) => new(store, mail, new ExternalSignIn(configuration), session)
+        {
+            PageContext = new PageContext { HttpContext = context },
+            Url = new UrlHelper(new ActionContext { HttpContext = context, RouteData = new() }),
+            Email = "other-mailbox@example.test", ConfirmLink = context.Request.Headers.ContainsKey("Cookie")
+        };
+
+        var declined = Page(Request());
+        await declined.IssueCodeAsync((_, _, _) => throw new InvalidOperationException("Mail sent without an admitted handoff."),
+            CancellationToken.None);
+        Expect(declined.Message?.Contains("unavailable", StringComparison.Ordinal) == true,
+            "Unrelated mailbox issuance fails before SMTP when the protected pool itself is full.");
+
+        var confirmation = Request(firstKey);
+        var failed = Page(confirmation);
+        var tries = 0;
+        await failed.IssueCodeAsync((_, _, _) =>
+        {
+            tries++;
+            Expect(session.ReadFlow(Request(firstKey)) is null, "The previous proof cannot be used in parallel while sending.");
+            // The prior proof is held exclusively while the replacement is already on disk.
+            Expect(Directory.EnumerateFiles(Path.Combine(directory, "handoffs", "continuations"), "*.state").Count() == 2,
+                "The replacement mailbox receipt is on disk before SMTP submission.");
+            return Task.FromResult(false);
+        }, CancellationToken.None);
+        Expect(tries == 1 && session.ReadFlow(Request(firstKey)) is { Subject: Subject, Token: null } &&
+            !confirmation.Response.Headers.SetCookie.Any(h => h!.StartsWith("__Host-HeroesWatch.Flow=", StringComparison.Ordinal)),
+            "An SMTP failure restores the prior verified proof and never publishes an unusable receipt.");
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        var retry = Request(firstKey);
+        string? code = null;
+        await Page(retry).IssueCodeAsync((recipient, issuedCode, _) =>
+        {
+            Expect(recipient == Email && session.ReadFlow(Request(firstKey)) is null,
+                "A retry submits the intended recipient only after claiming the old proof.");
+            code = issuedCode;
+            return Task.FromResult(true);
+        }, CancellationToken.None);
+        var key = FlowCookie(retry);
+        var usable = session.ReadFlow(Request(key));
+        Expect(usable is { Subject: Subject, Token: not null } && usable.ExpiresAt == started.ExpiresAt &&
+            session.ReadFlow(Request(firstKey)) is null, "Successful mail delivery publishes one receipt with the original deadline.");
+
+        Expect(session.ChallengeProvider(Request(), google, link: false) is ChallengeResult, "Refill the startup fixture.");
+        var switchAttempt = Request(key);
+        Expect(session.ChallengeProvider(switchAttempt, google, link: false) is LocalRedirectResult &&
+            session.ReadFlow(Request(key))?.Token == usable!.Token, "A declined provider start preserves the existing mail receipt.");
+        Expect(store.ConsumeEmailChallenge(usable!.Token!, code!)?.Email == Email &&
+            store.ConsumeEmailChallenge(usable.Token!, code!) is null,
+            "The previously delivered code remains usable exactly once after a refused switch.");
+
+        using (var inFlight = session.PrepareFlow(Request(key), usable with { Token = "fixture-next-code" }, usable.ExpiresAt, usable))
+        {
+            Expect(inFlight is not null, "Reserve a synthetic replacement to test an intentional reset.");
+            session.ClearFlow(Request(key));
+            Expect(!inFlight!.Publish(), "A reset during submission revokes the claimed source.");
+        }
+        Expect(session.ReadFlow(Request(key)) is null, "A failed submission cannot undo an explicit reset.");
     }
 
     private static DefaultHttpContext Request(string? reference = null)

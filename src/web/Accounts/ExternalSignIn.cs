@@ -34,14 +34,16 @@ public sealed class ExternalSignIn(IConfiguration configuration)
     public ExternalProvider? Find(string? scheme) => Providers
         .FirstOrDefault(provider => string.Equals(provider.Scheme, scheme, StringComparison.OrdinalIgnoreCase));
 
-    internal static ExternalIdentity? ConsumeIdentity(AuthenticateResult result, MemberSession session)
+    internal static SignInHandoffs.Claim? TakeIdentity(AuthenticateResult result, MemberSession session,
+        out ExternalIdentity? identity)
     {
         if (result.Ticket?.AuthenticationScheme != CookieScheme || result.Principal?.Identity?.IsAuthenticated != true)
         {
+            identity = null;
             return null;
         }
 
-        return session.ConsumeExternal(result.Principal.FindFirstValue(HandoffClaim));
+        return session.TakeExternal(result.Principal.FindFirstValue(HandoffClaim), out identity);
     }
 
     internal static ExternalIdentity? ReadProviderIdentity(ClaimsPrincipal? principal)

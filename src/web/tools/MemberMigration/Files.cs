@@ -47,8 +47,17 @@ internal static class Files
 
     internal static SqliteConnection OpenSqlite(string path, bool readOnly)
     {
-        if (!File.Exists(path))
+        var database = new FileInfo(path);
+        if (!database.Exists)
             throw new MigrationException("The expected SQLite file is missing.");
+        RequirePrivate(database);
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+        {
+            var sidecar = new FileInfo(path + suffix);
+            if (sidecar.Exists || sidecar.LinkTarget is not null)
+                RequirePrivate(sidecar);
+        }
+
         var settings = new SqliteConnectionStringBuilder
         {
             DataSource = path,
@@ -106,6 +115,6 @@ internal static class Files
         if (item.LinkTarget is not null || (item.Attributes & FileAttributes.ReparsePoint) != 0)
             throw new MigrationException("Use a private regular credential file or output directory.");
         if (!PrivateFilePermissions.IsPrivate(item))
-            throw new MigrationException("Restrict the credential file or output directory to the operator before transferring.");
+            throw new MigrationException("Use a private member file or directory owned by the operator or a trusted administrator.");
     }
 }

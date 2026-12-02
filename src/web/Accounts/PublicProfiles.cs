@@ -159,7 +159,7 @@ public sealed partial class AccountStore
     private static bool IsGeneratedHandle(string key) => key.Length == 21 &&
         key.StartsWith("HERO-", StringComparison.Ordinal) && key[5..].All(char.IsAsciiHexDigit);
 
-    private static string? PublicHandleKey(string? handle)
+    public static string? PublicHandleKey(string? handle)
     {
         if (handle is not { Length: > 0 and <= 256 } || !handle.EnumerateRunes().All(IsPublicHandleRune))
             return null;

@@ -71,11 +71,21 @@ Publish a new portable Release build, copy it into a new release directory, upda
 
 The first-install server backup is `/root/heroeswatch-setup/backups/20261101-initial`. It contains a consistent VPN database backup and the original certificate/service configuration. Keep backups and credentials on the server; do not copy them into this repository.
 
+The website's dedicated access and failure logs record normalized paths, status and timing. Query strings and referrers are omitted. Install `nginx-logrotate.conf` under `/etc/logrotate.d/heroeswatch` with root ownership. Create `/var/log/nginx/heroeswatch` as `root:www-data` with mode `0750`, and initialize its `access.log` and `failures.log` as `www-data:adm` with mode `0640`. Rotation retains seven daily files. The Ubuntu Nginx build keeps critical diagnostics in a bounded memory buffer. Protected crash captures can still contain in-flight requests.
+
+The apex and www HTTPS hosts send one-day HSTS. All website responses include SAMEORIGIN framing protection. Check the browser console for the report-only content security policy when changing media or sign-in integrations.
+
+## Shared VPS reboot
+
+Arrange a maintenance window with the owner. A host restart briefly interrupts the website, SSH and VPN. Before the window, verify recent protected backups, the recovery console, the selected GRUB entry and its matching kernel and initramfs. Record the running kernel, website health and VPN service state.
+
+After restarting, reconnect with strict SSH host-key checking. Verify the running kernel, `heroeswatch.service`, `x-ui.service`, the public HTTPS health endpoint and a normal HTTPS request through an existing VPN client. Keep the remote IDE unit in its prior enabled or disabled state. Run the database cutover in its own window so its rollback boundary is clear.
+
 ## Rider remote development
 
 The full Git checkout is `/srv/heroeswatch/source`, owned by the restricted `heroesdev` account. Rider connects through SSH port 22022 and opens `/srv/heroeswatch/source/src/web/HeroesWatch.sln`. Git origin is the existing HeroesWatch GitHub repository; the live baseline is on `main`; use feature branches for further work. Normal Commit, Push and Pull actions synchronize source. IDE preferences synchronization is separate.
 
-`heroeswatch-ide.service` runs the matching Rider 2025.3.3 backend and starts at boot. The local Rider/Gateway launcher opens its thin client. Keep Gateway running while connected. The backend has a 3 GiB RAM limit and up to 3 GiB swap; a 4 GiB swap file is available on the VPS. The Java heap is configured separately at 1 GiB in the development account. These settings were added after the initial IDE startup exceeded its earlier memory cap.
+`heroeswatch-ide.service` points to the patched Rider 2025.3.5.3 backend. The VPS keeps this unit disabled between remote development sessions. The local Rider/Gateway launcher opens its thin client. Keep Gateway running while connected. The backend has a 3 GiB RAM limit and up to 3 GiB swap; a 4 GiB swap file is available on the VPS. The Java heap is configured separately at 1 GiB in the development account. These settings were added after the initial IDE startup exceeded its earlier memory cap.
 
 The website service is independent of the IDE. Development previews use port 5081; production uses port 5080. No extra public IDE port is opened.
 
