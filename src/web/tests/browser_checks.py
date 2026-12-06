@@ -52,6 +52,36 @@ def check_login_layout(browser, base_url):
         page.close()
 
 
+def check_about_layout(browser, base_url):
+    page = browser.new_page(java_script_enabled=False)
+    try:
+        for width in (320, 390, 768, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            open_page(page, base_url + "/")
+            nav = page.get_by_role("link", name="About the Watch", exact=True)
+            click_destination(page, nav, base_url + "/about")
+            expect(page).to_have_title("About the Watch | Heroes Watch")
+            expect(page.locator("#main-content h1")).to_have_text("About the Watch")
+            expect(page.locator(".watch-about-copy")).to_contain_text("Ur-Mage Klavis Verge")
+            expect(page.locator(".watch-about-copy p:last-child")).to_contain_text("an illusion of mine.")
+            art = page.get_by_role("img", name=re.compile(r"Ur-Mage Klavis Verge"))
+            assert art.evaluate("""async image => {
+                await image.decode();
+                return image.naturalWidth === 800 && image.naturalHeight === 1131;
+            }"""), "About the Watch artwork did not load at its declared dimensions"
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), (
+                f"About the Watch overflows the {width}px viewport"
+            )
+            copy_box = page.locator(".watch-about-copy").bounding_box()
+            art_box = art.bounding_box()
+            if width == 1440:
+                assert art_box["x"] >= copy_box["x"] + copy_box["width"], "Desktop art should sit beside the copy"
+            elif width <= 390:
+                assert art_box["y"] >= copy_box["y"] + copy_box["height"], "Mobile art should sit below the copy"
+    finally:
+        page.close()
+
+
 def check_masthead(page, image_name):
     art = page.locator(".masthead-art")
     selected = art.evaluate("""async image => {
@@ -331,6 +361,7 @@ if __name__ == "__main__":
         with site_url(args) as base_url:
             script = check_layout_and_links(browser, base_url)
             check_login_layout(browser, base_url)
+            check_about_layout(browser, base_url)
             check_carousel(browser, base_url, script)
             check_videos(browser, base_url, use_live_provider=args.base_url is not None)
         if args.base_url is None:

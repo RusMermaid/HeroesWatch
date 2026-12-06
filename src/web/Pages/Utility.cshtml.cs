@@ -7,7 +7,7 @@ public sealed class UtilityModel : PageModel
 {
     public static IReadOnlyList<UtilityDestination> Navigation { get; } =
     [
-        new("about", "About Us", Page: "/About"),
+        new("about", "About the Watch", Page: "/About"),
         new("contact", "Contact Us", "Contact details for Heroes Watch are pending."),
         new("platforms", "Other Platforms", "Official Heroes Watch social profiles are pending."),
         new("donations", "Donations", "Donation setup is pending."),
