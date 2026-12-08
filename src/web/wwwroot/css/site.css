@@ -808,6 +808,28 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 }
 .editorial-copy { max-width: 73ch; margin-inline: auto; }
 .editorial-copy p, .reference-intro, .reference-empty { margin: .9em 0; }
+/* The portrait's transparent edges let the reading panel's parchment show through. */
+.watch-about { container: watch-about / inline-size; }
+.watch-about-layout {
+    display: grid;
+    gap: clamp(1rem, 2.5vw, 2rem);
+    padding-block-start: .65rem;
+    border-block-start: 1px solid #ae9b7b;
+}
+.watch-about-copy {
+    max-width: 68ch;
+    font-size: clamp(1.01rem, 1.16vw, 1.18rem);
+    line-height: 1.57;
+}
+.watch-about-copy p { margin: 0 0 .85em; }
+.watch-about-copy p:last-child { margin-bottom: 0; }
+.watch-about-call { font-size: 1.18em; }
+.watch-about-art { width: min(100%, 16rem); margin: 0 auto; align-self: start; }
+.watch-about-art img { display: block; width: 100%; height: auto; }
+@container watch-about (min-width: 35rem) {
+    .watch-about-layout { grid-template-columns: minmax(0, 1fr) minmax(10rem, 34%); }
+    .watch-about-art { width: 100%; }
+}
 .editorial-copy .editorial-summary { font-size: 1.12em; font-weight: 600; line-height: 1.42; }
 .editorial-source {
     padding-top: .62rem;

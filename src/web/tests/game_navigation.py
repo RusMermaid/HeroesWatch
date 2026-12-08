@@ -26,7 +26,7 @@ EDITORIAL = {
     "Guides": "/guides", "Downloads": "/downloads",
 }
 UTILITY = {
-    "About Us": "/about", "Contact Us": "/contact", "Other Platforms": "/platforms",
+    "About the Watch": "/about", "Contact Us": "/contact", "Other Platforms": "/platforms",
     "Donations": "/donations", "Login": "/login",
 }
 MEDIA = {
