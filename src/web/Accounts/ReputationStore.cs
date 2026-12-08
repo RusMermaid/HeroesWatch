@@ -163,18 +163,41 @@ public sealed partial class AccountStore
     internal static bool CanImportForumReputation(string? handle) =>
         CommunityReputationReader.CanReadHandle(handle) && !handle!.Normalize(NormalizationForm.FormKC).Contains('@');
 
-    public bool TryStartAutomaticReputationFollow(string memberId, string handle)
+    private static void StartVerifiedReputationFollow(DbConnection connection, DbTransaction transaction,
+        string memberId, string handle)
     {
         if (!CanImportForumReputation(handle))
-            return false;
+            return;
+
+        // Only a claimed invitation or a roster opt-in can initialize a verified follow.
+        // An existing follow or explicit disconnect takes priority.
+        using var follow = Command(connection, transaction, """
+            INSERT INTO member_forum_reputation (member_id, followed_handle) VALUES (@id, @handle)
+            ON CONFLICT(member_id) DO NOTHING;
+            """, ("@id", memberId), ("@handle", handle));
+        follow.ExecuteNonQuery();
+    }
+
+    internal IReadOnlyList<(string MemberId, string Handle)> GetDueVerifiedReputationFollows(int limit)
+    {
         using var connection = Open();
-        using var transaction = BeginWrite(connection);
-        var sources = ReadForumSources(connection, transaction, memberId);
-        if (sources is not { HasDecision: false } || sources.Match(handle) is not { } selected)
-            return false;
-        SetFollow(connection, transaction, memberId, selected, sources);
-        transaction.Commit();
-        return true;
+        using var query = Command(connection, null, """
+            SELECT r.claimed_member_id, COALESCE(f.followed_handle, r.handle), r.handle
+            FROM community_roster AS r
+            LEFT JOIN member_forum_reputation AS f ON f.member_id = r.claimed_member_id
+            WHERE r.claimed_member_id IS NOT NULL AND
+                (f.member_id IS NULL OR (f.followed_handle IS NOT NULL AND f.next_attempt_at <= @now))
+            ORDER BY COALESCE(f.next_attempt_at, 0), r.claimed_member_id;
+            """, ("@now", clock.GetUtcNow().ToUnixTimeSeconds()));
+        using var reader = query.ExecuteReader();
+        var due = new List<(string MemberId, string Handle)>(limit);
+        while (due.Count < limit && reader.Read())
+        {
+            var handle = reader.GetString(1);
+            if (CanImportForumReputation(handle) && CompareForumHandles(handle, reader.GetString(2)) == 0)
+                due.Add((reader.GetString(0), handle));
+        }
+        return due;
     }
 
     public bool SetReputationFollow(string memberId, string? handle)
@@ -228,20 +251,39 @@ public sealed partial class AccountStore
         follow.ExecuteNonQuery();
     }
 
-    public ReputationRefreshLease? TryBeginReputationRefresh(string memberId)
+    public ReputationRefreshLease? TryBeginReputationRefresh(string memberId) =>
+        TryBeginReputationRefresh(memberId, expectedHandle: null, verifiedOnly: false);
+
+    internal ReputationRefreshLease? TryBeginReputationRefresh(string memberId, string? expectedHandle, bool verifiedOnly)
     {
         var started = clock.GetUtcNow();
         var now = started.ToUnixTimeSeconds();
         using var connection = Open();
-        // Account views during the cooldown need only an indexed read.
+        // A request that lost its due slot needs only an indexed read.
         using var due = Command(connection, null, """
-            SELECT 1 FROM member_forum_reputation WHERE member_id = @id AND followed_handle IS NOT NULL AND next_attempt_at <= @now;
-            """, ("@id", memberId), ("@now", now));
+            SELECT 1 FROM members AS m
+            LEFT JOIN member_forum_reputation AS f ON f.member_id = m.id
+            WHERE m.id = @id AND
+                ((@verified AND f.member_id IS NULL) OR (f.followed_handle IS NOT NULL AND f.next_attempt_at <= @now));
+            """, ("@id", memberId), ("@now", now), ("@verified", verifiedOnly));
         if (due.ExecuteScalar() is null)
             return null;
 
         var token = Guid.NewGuid().ToString("N");
         using var transaction = BeginWrite(connection);
+        var sources = ReadForumSources(connection, transaction, memberId);
+        // Older builds could claim a roster link before creating a follow decision.
+        if (verifiedOnly && sources is { HasDecision: false, Verified: { } verified } &&
+            CanImportForumReputation(verified) && CompareForumHandles(expectedHandle, verified) == 0)
+        {
+            StartVerifiedReputationFollow(connection, transaction, memberId, verified);
+            sources = sources with { Followed = verified };
+        }
+        if (sources?.Followed is not { } followed || !CanImportForumReputation(followed) ||
+            (expectedHandle is not null && CompareForumHandles(expectedHandle, followed) != 0) ||
+            (verifiedOnly ? CompareForumHandles(sources.Verified, followed) != 0 : sources.Match(followed) is null))
+            return null;
+
         using var acquire = Command(connection, transaction, """
             UPDATE member_forum_reputation SET lease_token = @token, next_attempt_at = @next
             WHERE member_id = @id AND followed_handle IS NOT NULL AND next_attempt_at <= @now
@@ -261,7 +303,7 @@ public sealed partial class AccountStore
         const string guard = """
              WHERE member_id = @id AND followed_handle = @handle AND lease_token = @token AND next_attempt_at > @now;
             """;
-        if (observed is null || observed.RedStars < 0 || !CommunityReputationReader.CanReadHandle(observed.Handle) ||
+        if (observed is not { IsAuthenticated: true } || observed.RedStars < 0 || !CanImportForumReputation(observed.Handle) ||
             CompareForumHandles(observed.Handle, lease.Handle) != 0)
         {
             using var failed = Command(connection, transaction,
@@ -275,10 +317,9 @@ public sealed partial class AccountStore
 
         using var success = Command(connection, transaction, """
             UPDATE member_forum_reputation SET quality_points = @points, red_stars = @stars, captured_at = @now,
-                authenticated_source = @authenticated, failed_at = NULL, next_attempt_at = @next, lease_token = NULL
+                authenticated_source = 1, failed_at = NULL, next_attempt_at = @next, lease_token = NULL
             """ + guard, ("@id", lease.MemberId), ("@handle", lease.Handle), ("@token", lease.Token),
             ("@points", observed.QualityPoints), ("@stars", observed.RedStars),
-            ("@authenticated", observed.IsAuthenticated ? 1 : 0),
             ("@now", now), ("@next", RetryAt(completed, RefreshAfterSuccess)));
         success.ExecuteNonQuery();
         transaction.Commit();

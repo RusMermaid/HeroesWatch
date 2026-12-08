@@ -175,8 +175,13 @@ def check_signed_out_pages(base):
 
 
 def check_provider_entry(base):
+    from http.cookiejar import DefaultCookiePolicy
+
+    browser = BrowserSession(base)
+    # The fixture serves HTTP on loopback. Model the production HTTPS cookie jar for these local requests.
+    browser.cookies.set_policy(DefaultCookiePolicy(secure_protocols=("https", "http")))
+    previous = None
     for provider, host in (("Google", "accounts.google.com"), ("Yandex", "oauth.yandex.com")):
-        browser = BrowserSession(base)
         response = browser.submit("/login", "Provider", {"provider": provider})
         expect(response.status, 302, f"{provider} starts delegated sign-in")
         target = urlsplit(response.location or "")
@@ -189,8 +194,12 @@ def check_provider_entry(base):
         expect(bool(query.get("state")), True, f"{provider} callback state")
         expect(query.get("redirect_uri"), [f"{base}/signin-{provider.lower()}"],
                f"{provider} application callback")
-        expect_cookie_lifetime(response, lambda name: name.startswith(".AspNetCore.Correlation."), 300,
-                               f"{provider} correlation cookie")
+        active = [cookie for cookie in browser.cookies if cookie.name.startswith(".AspNetCore.Correlation.")]
+        expect(len(active), 1, f"{provider} retains just the current framework correlation cookie")
+        expect(active[0].name != previous and active[0].secure and active[0].path == "/", True,
+               f"{provider} rotates the secure browser correlation cookie")
+        previous = active[0].name
+        expect_cookie_lifetime(response, lambda name: name == previous, 300, f"{provider} correlation cookie")
         expect_cookie_lifetime(response, lambda name: name == "HeroesWatch.Dev.Flow", 300,
                                f"{provider} sign-in proof cookie")
 
@@ -378,6 +387,10 @@ def check_email_and_roster(base, mail, published, work, data):
     bookmarked = other.request("/account")
     expect(forum_profiles(bookmarked, private_shortcut=True), [COMMUNITY_HANDLE], "owner sees their saved bookmark")
     expect(forum_profiles(bookmarked), [], "bookmarking a handle never verifies its ownership")
+    expect(bookmarked.page.select(".account-reputation-profile"), [],
+           "opening settings never follows a private bookmark")
+    expect(other.request("/account?handler=FollowReputation", {"handle": COMMUNITY_HANDLE}).status, 400,
+           "connecting a private source requires an antiforgery token")
 
     signed_in = reader.submit("/login", "Verify", {"Code": code})
     redirects_to(signed_in, "/account", "sign in with verified email")
@@ -391,7 +404,7 @@ def check_email_and_roster(base, mail, published, work, data):
     expect([title.text for title in account.page.select("h1", inside="#main-content")],
            ["Account settings"], "successful sign-in lands on private account settings")
     expect([link.text for link in account.page.select(".account-reputation-profile")],
-           [COMMUNITY_HANDLE], "approved forum profile is selected on that first visit")
+           [COMMUNITY_HANDLE], "the recorded roster opt-in selected the approved forum profile")
     expect("no-store" in account.cache_control, True, "private account contents are not cacheable")
     expect_private_address_absent(account, EMAIL)
     expect(forum_profiles(account), [COMMUNITY_HANDLE], "approved forum profile links on first verified sign-in")

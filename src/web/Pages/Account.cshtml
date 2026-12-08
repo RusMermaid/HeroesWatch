@@ -141,10 +141,14 @@
         {
             var publicUrl = ForumReputationSnapshot.ProfileUrl(source);
             <p class="account-reputation-source">
-                Heroes Watch checks <a class="account-reputation-profile" href="@publicUrl" rel="noreferrer" referrerpolicy="no-referrer">@source</a> when you visit your account.
-                @if (AccountStore.CompareForumHandles(source, Model.CommunityHandle) != 0)
+                Source: <a class="account-reputation-profile" href="@publicUrl" rel="noreferrer" referrerpolicy="no-referrer">@source</a>.
+                @if (AccountStore.CompareForumHandles(source, Model.CommunityHandle) == 0)
                 {
-                    <span>This profile is unverified. Its readings are visible only in your account.</span>
+                    <span>Heroes Watch checks this verified profile in the background.</span>
+                }
+                else
+                {
+                    <span>Use Check forum reputation to update this private reading.</span>
                 }
                 @if (reading is not null)
                 {
@@ -159,10 +163,10 @@
                 {
                     <span>The latest check was unavailable.</span>
                 }
-                @if (reading is null && Model.Reputation.NextRefreshAt is { } retry)
+                @if (Model.Reputation.NextRefreshAt is { } retry)
                 {
                     var retryUtc = retry.ToUniversalTime();
-                    <span>We can check again on your next visit after <time datetime="@retryUtc.ToString("O", CultureInfo.InvariantCulture)">@retryUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
+                    <span>Next check available after <time datetime="@retryUtc.ToString("O", CultureInfo.InvariantCulture)">@retryUtc.ToString("d MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture)</time>.</span>
                 }
             </p>
         }
@@ -197,8 +201,11 @@
                     <button class="account-action" type="submit">@action @candidate</button>
                 </form>
             }
-            @if (followed is not null)
+            @if (source is not null)
             {
+                <form method="post" asp-page-handler="RefreshReputation">
+                    <button class="account-action" type="submit">Check forum reputation</button>
+                </form>
                 <form method="post" asp-page-handler="StopReputation">
                     <button class="account-text-button" type="submit" aria-describedby="disconnect-hint">Disconnect forum reputation</button>
                     <p class="account-option-status" id="disconnect-hint">Disconnecting removes the saved forum reading.</p>

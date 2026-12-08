@@ -37,7 +37,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
     public string? NicknameReputationSource => Reputation.FollowedHandle ?? ReputationSources.FirstOrDefault();
     public bool ShowNicknameFollow => CurrentNickname is null &&
         (AccountStore.CanImportForumReputation(Reputation.FollowedHandle) || (!Reputation.HasFollowDecision &&
-            (NicknameReputationSource is not null || (CommunityHandle is null && SavedCommunityHandle is null))));
+            CommunityHandle is null && (NicknameReputationSource is not null || SavedCommunityHandle is null)));
 
     public async Task<IActionResult> OnGetAsync(string? status)
     {
@@ -46,14 +46,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             return await SignOutMemberAsync();
         }
         LoadAccount(member);
-        if (!Reputation.HasFollowDecision && ReputationSources.FirstOrDefault() is { } source)
-        {
-            store.TryStartAutomaticReputationFollow(member.Id, source);
-            Reputation = MemberSession.CurrentReputation(HttpContext, store, member, refresh: true);
-        }
-
-        reputationRefresh.QueueIfDue(member.Id, Reputation);
-        FollowNicknameReputation = ShowNicknameFollow;
+        FollowNicknameReputation = ShowNicknameFollow && Reputation.FollowedHandle is not null;
         CommunityProfile = AccountStore.CanImportForumReputation(SavedCommunityHandle) ? SavedCommunityHandle : null;
         Nickname = DisplayNickname ?? SuggestedNickname;
         var notice = TempData[MemberSession.NoticeKey] as string;
@@ -68,6 +61,8 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
                 "Your private shortcut was updated. Its previous reputation source is disconnected.",
             "reputation-followed" when Reputation.FollowedHandle is not null => "The selected forum reputation is connected.",
             "reputation-stopped" when Reputation.FollowedHandle is null => "Forum reputation is disconnected.",
+            "reputation-check-queued" => "A forum reputation check is queued.",
+            "reputation-check-unavailable" => "A new forum reputation check is unavailable right now.",
             "forum-reputation-hidden" => "Your Heroes Community link and reputation are hidden from your public profile.",
             "forum-reputation-visible" => "Your verified Heroes Community link can now appear on your public profile.",
             _ => status switch
@@ -133,6 +128,8 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         }
         if (result == NicknameResult.Saved)
         {
+            if (followChoice is true)
+                reputationRefresh.QueueIfDue(member.Id, store.GetReputation(member.Id));
             TempData[MemberSession.NoticeKey] = "nickname-saved";
             return RedirectToPage("/Account");
         }
@@ -184,10 +181,20 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
         }
         if (!string.IsNullOrWhiteSpace(handle) && store.SetReputationFollow(member.Id, handle))
         {
+            reputationRefresh.QueueIfDue(member.Id, store.GetReputation(member.Id));
             TempData[MemberSession.NoticeKey] = "reputation-followed";
             return RedirectToPage("/Account", null, null, "reputation");
         }
         return RedirectToPage("/Account", null, new { status = "reputation-unavailable" }, "reputation");
+    }
+
+    public async Task<IActionResult> OnPostRefreshReputationAsync()
+    {
+        if (CurrentMember() is not { } member)
+            return await SignOutMemberAsync();
+        var queued = reputationRefresh.QueueIfDue(member.Id, store.GetReputation(member.Id));
+        TempData[MemberSession.NoticeKey] = queued ? "reputation-check-queued" : "reputation-check-unavailable";
+        return RedirectToPage("/Account", null, null, "reputation");
     }
 
     public async Task<IActionResult> OnPostStopReputationAsync()
@@ -225,7 +232,7 @@ public sealed class AccountModel(AccountStore store, ExternalSignIn external, Me
             ModelState.Remove(nameof(CommunityProfile));
             CommunityProfile = null;
             LoadAccount(member);
-            FollowNicknameReputation = ShowNicknameFollow;
+            FollowNicknameReputation = ShowNicknameFollow && Reputation.FollowedHandle is not null;
             Nickname = DisplayNickname ?? SuggestedNickname;
             Message = "Enter a forum username of up to 64 characters or its Heroes Community profile link.";
             return Page();

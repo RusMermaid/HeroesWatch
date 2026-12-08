@@ -18,6 +18,7 @@ internal static class StoreChecks
         Expect(store.GetReputation(member.Id) is { LocalPoints: 0, NewsReputation: 0, FollowedHandle: null, Forum: null, HasFounderBadge: false, Status: MemberStatus.Member },
             "A new account has zero News Reputation and no forum observation.");
         CheckPermanentProfileHandles(store);
+        CheckApprovedFollows(store);
         Expect(!store.SetReputationFollow(member.Id, "Unselected Profile"),
             "The member must select their existing shortcut or approved profile before following.");
 
@@ -85,12 +86,38 @@ internal static class StoreChecks
             "Saving the same forum name with different casing or Unicode composition retains its stars, timestamp and cooldown.");
 
         restarted.SaveCommunityProfile(member.Id, "Replacement Scout");
-        Expect(restarted.GetReputation(member.Id) is { FollowedHandle: "Replacement Scout", Forum: null, NewsReputation: 0 },
-            "Replacing the selected shortcut starts the new source without borrowing its predecessor's snapshot.");
+        Expect(restarted.GetReputation(member.Id) is { FollowedHandle: null, Forum: null, NewsReputation: 0, HasFollowDecision: true },
+            "Replacing a followed shortcut withdraws the old source and requires explicit consent to check the new handle.");
+        Expect(restarted.SetReputationFollow(member.Id, "Replacement Scout"), "The new shortcut can be deliberately followed.");
         Expect(restarted.TryBeginReputationRefresh(member.Id) is null,
             "Switching profile does not evade the existing account refresh cooldown.");
+        clock.Advance(TimeSpan.FromDays(1));
+        Expect(restarted.TryBeginReputationRefresh(member.Id, SavedHandle, verifiedOnly: false) is null &&
+            restarted.TryBeginReputationRefresh(member.Id, "Replacement Scout", verifiedOnly: true) is null &&
+            restarted.TryBeginReputationRefresh(member.Id, "Replacement Scout", verifiedOnly: false) is not null,
+            "Only a deliberate private request for the current source can obtain its refresh lease.");
         Expect(restarted.SetReputationFollow(member.Id, null) && restarted.SetReputationFollow(member.Id, null),
             "Withdrawal is safe to repeat.");
+    }
+
+    private static void CheckApprovedFollows(AccountStore store)
+    {
+        var optedOut = AddMember(store, "previously-paused@example.test");
+        Expect(store.SetReputationFollow(optedOut.Id, null), "The fixture records a prior disconnect.");
+        store.ImportCommunityRoster([new(optedOut.Email, "Roster Guide")]);
+        Expect(store.FindMember(optedOut.Id)?.CommunityHandle == "Roster Guide" &&
+            store.GetReputation(optedOut.Id) is { FollowedHandle: null, HasFollowDecision: true } &&
+            store.GetDueVerifiedReputationFollows(32).All(candidate => candidate.MemberId != optedOut.Id) &&
+            store.TryBeginReputationRefresh(optedOut.Id, "Roster Guide", verifiedOnly: true) is null,
+            "Roster consent can link the identity without overriding a prior follow decision.");
+
+        const string approvedEmail = "roster-guide@example.test";
+        const string approvedHandle = "Roster Scribe";
+        store.ImportCommunityRoster([new(approvedEmail, approvedHandle)]);
+        var approved = AddMember(store, approvedEmail);
+        Expect(store.GetReputation(approved.Id).FollowedHandle == approvedHandle &&
+            store.GetDueVerifiedReputationFollows(32).Contains((approved.Id, approvedHandle)),
+            "A verified email matching earlier roster consent starts an eligible follow at signup.");
     }
 
     private static void CheckPermanentProfileHandles(AccountStore store)
@@ -148,7 +175,7 @@ internal static class StoreChecks
     {
         var first = RequireLease(store, memberId);
         store.SaveCommunityProfile(memberId, "e\u0301claireur");
-        store.FinishReputationRefresh(first, new(SavedHandle, 0, 0));
+        store.FinishReputationRefresh(first, new(SavedHandle, 0, 0, IsAuthenticated: true));
         var zero = store.GetReputation(memberId);
         Expect(store.GetSavedCommunityProfile(memberId) == SavedHandle &&
             zero is { NewsReputation: 0, Forum: { QualityPoints: 0, RedStars: 0 } },
@@ -173,15 +200,15 @@ internal static class StoreChecks
         clock.Advance(TimeSpan.FromSeconds(1));
 
         var next = RequireLease(store, memberId);
-        store.FinishReputationRefresh(active[0], new(SavedHandle, 99, 9));
+        store.FinishReputationRefresh(active[0], new(SavedHandle, 99, 9, IsAuthenticated: true));
         Expect(store.GetReputation(memberId).Forum == zero.Forum, "An older request cannot replace a current snapshot.");
-        store.FinishReputationRefresh(next, new("Different Forum Profile", 99, 9));
+        store.FinishReputationRefresh(next, new("Different Forum Profile", 99, 9, IsAuthenticated: true));
         var refused = store.GetReputation(memberId);
         Expect(refused.Forum == zero.Forum, "Reputation for another forum handle cannot replace the good snapshot.");
         clock.Advance(refused.NextRefreshAt!.Value - clock.GetUtcNow());
 
         var replacement = RequireLease(store, memberId);
-        store.FinishReputationRefresh(replacement, new(SavedHandle, -5, 2));
+        store.FinishReputationRefresh(replacement, new(SavedHandle, -5, 2, IsAuthenticated: true));
         Expect(store.GetReputation(memberId) is { LocalPoints: -2, NewsReputation: 0, Forum: { QualityPoints: -5, RedStars: 2 } },
             "The next valid reply preserves signed QP and the observed star count independently of the ledger.");
     }

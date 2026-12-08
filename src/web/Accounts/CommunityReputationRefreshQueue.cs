@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Threading.Channels;
 
 namespace HeroesWatch.Web.Accounts;
@@ -5,41 +6,59 @@ namespace HeroesWatch.Web.Accounts;
 public sealed class CommunityReputationRefreshQueue(AccountStore store, CommunityReputationReader reader,
     TimeProvider clock, ILogger<CommunityReputationRefreshQueue> logger) : BackgroundService
 {
+    private const int Capacity = 32;
+    private sealed record RefreshRequest(string MemberId, string Handle, bool VerifiedOnly);
+
     private readonly Lock gate = new();
-    private readonly Dictionary<string, TaskCompletionSource> pending = new(StringComparer.Ordinal);
-    private readonly Channel<string> members = Channel.CreateBounded<string>(new BoundedChannelOptions(32)
+    private readonly Dictionary<RefreshRequest, TaskCompletionSource> pending = [];
+    private readonly Channel<RefreshRequest> members = Channel.CreateBounded<RefreshRequest>(new BoundedChannelOptions(Capacity)
     {
         SingleReader = true
     });
 
-    internal void QueueIfDue(string memberId, MemberReputation current)
-    {
-        if (!AccountStore.CanImportForumReputation(current.FollowedHandle) || current.NextRefreshAt > clock.GetUtcNow())
-            return;
+    internal bool QueueIfDue(string memberId, MemberReputation current) =>
+        current.FollowedHandle is { } handle && AccountStore.CanImportForumReputation(handle) &&
+        (current.NextRefreshAt is not { } next || next <= clock.GetUtcNow()) &&
+        TryQueue(new(memberId, handle, VerifiedOnly: false));
 
+    internal void QueueDueVerifiedFollows()
+    {
+        // Older private follows do not record whether the member selected them or an old GET started them.
+        // Only a roster-verified follow can be refreshed automatically.
+        foreach (var (memberId, handle) in store.GetDueVerifiedReputationFollows(Capacity))
+            TryQueue(new(memberId, handle, VerifiedOnly: true));
+    }
+
+    private bool TryQueue(RefreshRequest request)
+    {
         lock (gate)
         {
-            if (!pending.ContainsKey(memberId) && members.Writer.TryWrite(memberId))
-                pending.Add(memberId, new(TaskCreationOptions.RunContinuationsAsynchronously));
+            if (pending.ContainsKey(request))
+                return true;
+            if (!members.Writer.TryWrite(request))
+                return false;
+            pending.Add(request, new(TaskCreationOptions.RunContinuationsAsynchronously));
+            return true;
         }
     }
 
     internal Task WaitForPendingAsync(string memberId)
     {
         lock (gate)
-            return pending.TryGetValue(memberId, out var completion) ? completion.Task : Task.CompletedTask;
+            return Task.WhenAll(pending.Where(item => item.Key.MemberId == memberId).Select(item => item.Value.Task));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var scheduler = ScheduleVerifiedFollowsAsync(stoppingToken);
         try
         {
-            await foreach (var memberId in members.Reader.ReadAllAsync(stoppingToken))
+            await foreach (var request in members.Reader.ReadAllAsync(stoppingToken))
             {
                 try
                 {
                     stoppingToken.ThrowIfCancellationRequested();
-                    await RefreshAsync(memberId, stoppingToken);
+                    await RefreshAsync(request, stoppingToken);
                 }
                 catch (Exception error) when (error is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                 {
@@ -49,7 +68,7 @@ public sealed class CommunityReputationRefreshQueue(AccountStore store, Communit
                 {
                     lock (gate)
                     {
-                        if (pending.Remove(memberId, out var completion))
+                        if (pending.Remove(request, out var completion))
                             completion.TrySetResult();
                     }
                 }
@@ -67,20 +86,42 @@ public sealed class CommunityReputationRefreshQueue(AccountStore store, Communit
                     completion.TrySetResult();
                 pending.Clear();
             }
+            await scheduler;
         }
     }
 
-    private async Task RefreshAsync(string memberId, CancellationToken cancellationToken)
+    private async Task ScheduleVerifiedFollowsAsync(CancellationToken stoppingToken)
     {
-        // Recheck eligibility when processing starts. A disconnect while queued prevents any network request.
-        if (store.TryBeginReputationRefresh(memberId) is not { } lease)
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5), clock);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                try
+                {
+                    QueueDueVerifiedFollows();
+                }
+                catch (DbException error)
+                {
+                    logger.LogWarning("Could not schedule community reputation checks ({ErrorType}).", error.GetType().Name);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task RefreshAsync(RefreshRequest request, CancellationToken cancellationToken)
+    {
+        // A source changed or disconnected while queued cannot borrow the old request.
+        if (store.TryBeginReputationRefresh(request.MemberId, request.Handle, request.VerifiedOnly) is not { } lease)
             return;
 
         PublicForumReputation? reading = null;
         try
         {
-            if (AccountStore.CanImportForumReputation(lease.Handle))
-                reading = await reader.ReadAsync(lease.Handle, cancellationToken);
+            reading = await reader.ReadAsync(lease.Handle, cancellationToken);
         }
         finally
         {

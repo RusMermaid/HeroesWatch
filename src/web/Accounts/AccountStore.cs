@@ -449,15 +449,11 @@ public sealed partial class AccountStore
         if (value is not null)
             value = sources?.Match(value) ?? value;
 
-        // A verified follow survives bookmark changes. A follow tied only to the old
-        // bookmark moves with its replacement, or is withdrawn if it was removed.
+        // Replacing a private shortcut does not grant consent to look up the new handle.
+        // A separately verified follow survives bookmark changes.
         if (sources?.Followed is { } active && CompareForumHandles(active, sources.Verified) != 0 &&
             CompareForumHandles(active, value) != 0)
-        {
-            var replacement = CompareForumHandles(active, sources.Saved) == 0 && CanImportForumReputation(value)
-                ? value : null;
-            SetFollow(connection, transaction, memberId, replacement, sources);
-        }
+            SetFollow(connection, transaction, memberId, null, sources);
         WriteSavedProfile(connection, transaction, memberId, value);
         transaction.Commit();
     }
@@ -493,6 +489,8 @@ public sealed partial class AccountStore
         if (claim.ExecuteScalar() is not string email)
             return false;
         AttachApprovedProfiles(connection, transaction, email);
+        if (ReadForumSources(connection, transaction, memberId)?.Verified is { } handle)
+            StartVerifiedReputationFollow(connection, transaction, memberId, handle);
         transaction.Commit();
         return true;
     }
@@ -556,7 +554,8 @@ public sealed partial class AccountStore
         using var attach = Command(connection, transaction, $"""
             UPDATE community_roster AS r SET claimed_member_id = m.id
             FROM members AS m
-            WHERE r.auto_link = 1 AND r.claimed_member_id IS NULL AND r.email = m.email{scope};
+            WHERE r.auto_link = 1 AND r.claimed_member_id IS NULL AND r.email = m.email{scope}
+            RETURNING claimed_member_id, handle;
             """);
         using var selectNicknames = Command(connection, transaction, $"""
             SELECT r.claimed_member_id, r.handle, r.nickname_key FROM community_roster AS r
@@ -570,7 +569,15 @@ public sealed partial class AccountStore
             AddParameter(attach, "@email", email);
             AddParameter(selectNicknames, "@email", email);
         }
-        attach.ExecuteNonQuery();
+        var attached = new List<(string MemberId, string Handle)>();
+        using (var reader = attach.ExecuteReader())
+        {
+            while (reader.Read())
+                attached.Add((reader.GetString(0), reader.GetString(1)));
+        }
+        foreach (var profile in attached)
+            StartVerifiedReputationFollow(connection, transaction, profile.MemberId, profile.Handle);
+
         var candidates = new List<(string MemberId, string Nickname, string Key)>();
         using (var reader = selectNicknames.ExecuteReader())
         {

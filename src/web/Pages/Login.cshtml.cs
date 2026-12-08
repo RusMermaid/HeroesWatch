@@ -169,10 +169,9 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
     {
         var result = await HttpContext.AuthenticateAsync(ExternalSignIn.CookieScheme);
         using var admitted = ExternalSignIn.TakeIdentity(result, session, out var identity);
-        var flow = session.ReadFlow(HttpContext);
+        var flow = identity is null ? null : session.MatchChallenge(HttpContext, identity, result.Properties);
         await HttpContext.SignOutAsync(ExternalSignIn.CookieScheme);
-        if (identity is null || flow is null || result.Properties is null ||
-            !MemberSession.MatchesChallenge(flow, identity, result.Properties) || !session.ConsumeFlow(HttpContext, flow))
+        if (identity is null || flow is null || result.Properties is null || !session.ConsumeFlow(HttpContext, flow))
         {
             return ProviderFailure();
         }
