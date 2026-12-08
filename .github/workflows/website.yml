@@ -35,6 +35,12 @@ jobs:
         run: dotnet run --project src/web/tests/ReputationChecks/ReputationChecks.csproj --configuration Release -- --sqlite-version
       - name: Check published site navigation
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} src/web/tests/game_navigation.py "${{ runner.temp }}/heroeswatch-web"
+      - name: Check unattended update recovery
+        if: runner.os == 'Linux'
+        run: python3 -B src/web/tests/update_recovery.py
+      - name: Check website release activation
+        if: runner.os == 'Linux'
+        run: python3 -B src/web/deploy/recovery/test-activate-release.py
       - name: Exercise published account sign-in
         if: runner.os == 'Linux'
         run: python3 src/web/tests/account_access.py "${{ runner.temp }}/heroeswatch-web"

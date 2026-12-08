@@ -1,0 +1,462 @@
+#!/usr/bin/python3
+"""Recover the HeroesWatch VPS services that were serving before unattended apt."""
+import fcntl
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+RUNTIME_DIR = Path("/run/heroeswatch-update-recovery")
+GLOBAL_PAUSE = Path("/run/heroeswatch-maintenance.pause")
+MEMBER_PAUSE = Path("/run/heroeswatch-member-maintenance")
+PROMOTION_LOCK = Path("/opt/heroeswatch/.recovery.lock")
+OWNER_UID = 0
+OWNER_GID = 0
+
+POSTGRES_CLUSTER = "postgresql@16-heroeswatch_members.service"
+POSTGRES = "postgresql.service"
+WEBSITE = "heroeswatch.service"
+NGINX = "nginx.service"
+XRAY = "x-ui.service"
+MOBILECONFIG = "heroes-mobileconfig.service"
+UNITS = (POSTGRES_CLUSTER, POSTGRES, WEBSITE, NGINX, XRAY, MOBILECONFIG)
+MEMBER_UNITS = frozenset((POSTGRES_CLUSTER, POSTGRES, WEBSITE))
+POSTGRES_DEPENDENTS = frozenset((POSTGRES, WEBSITE))
+
+SYSTEMCTL = "/usr/bin/systemctl"
+COMMAND_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+ENABLED = frozenset(("enabled", "enabled-runtime"))
+MOBILECONFIG_PATH = "/Heroes-DNS-HTTPS.mobileconfig"
+IP_ADDRESS = "159.198.39.12"
+NGINX_ORIGIN = "http://127.0.0.1:18081"
+SITE_HOST_HEADER = ("--header", "Host: heroeswatch.net")
+
+
+@dataclass(frozen=True)
+class UnitState:
+    active_state: str
+    load_state: str
+    unit_file_state: str
+    job: str
+    can_start: bool
+    sub_state: str = ""
+
+    @property
+    def enabled(self):
+        return self.load_state == "loaded" and self.unit_file_state in ENABLED
+
+    @property
+    def available(self):
+        return self.enabled and self.active_state == "active" and not self.job
+
+
+def log(message):
+    print(f"heroeswatch-update-recovery: {message}", flush=True)
+
+
+def run_command(*args, timeout=3):
+    try:
+        return subprocess.run(
+            args, check=False, timeout=timeout, env=COMMAND_ENV,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def unit_states():
+    query = run_command(
+        SYSTEMCTL, "--no-pager", "show", "--all",
+        "--property=Id,ActiveState,SubState,LoadState,UnitFileState,Job,CanStart,RefuseManualStart",
+        *UNITS,
+    )
+    if query is None or query.returncode:
+        return {}
+
+    states = {}
+    for block in query.stdout.strip().split("\n\n"):
+        properties = dict(line.split("=", 1) for line in block.splitlines())
+        unit = properties.get("Id")
+        if unit not in UNITS:
+            continue
+        states[unit] = UnitState(
+            properties["ActiveState"], properties["LoadState"], properties["UnitFileState"],
+            properties["Job"],
+            properties["CanStart"] == "yes" and properties["RefuseManualStart"] == "no",
+            properties["SubState"],
+        )
+    return states
+
+
+def manager_running():
+    status = run_command(SYSTEMCTL, "is-system-running")
+    # A persistent apt timer can catch up while unrelated boot units are starting.
+    return status is not None and status.stdout.strip() in ("starting", "running", "degraded")
+
+
+def pause_present(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def promotion_lock(wait_seconds):
+    parent = PROMOTION_LOCK.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != OWNER_UID or parent.st_mode & 0o022:
+        raise PermissionError("unsafe promotion lock directory")
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(PROMOTION_LOCK, flags, 0o600), "rb") as lock:
+        metadata = os.fstat(lock.fileno())
+        if (
+            not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != OWNER_UID
+            or metadata.st_gid != OWNER_GID or stat.S_IMODE(metadata.st_mode) != 0o600
+            or metadata.st_nlink != 1
+        ):
+            raise PermissionError("unsafe promotion lock")
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.25)
+        yield True
+
+
+def invocation_valid(invocation_id):
+    return re.fullmatch("[0-9a-f]{32}", invocation_id) is not None and invocation_id != "0" * 32
+
+
+def open_runtime():
+    descriptor = os.open(RUNTIME_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    metadata = os.fstat(descriptor)
+    if metadata.st_uid != OWNER_UID or stat.S_IMODE(metadata.st_mode) != 0o700:
+        os.close(descriptor)
+        raise PermissionError("unsafe runtime directory")
+    return descriptor
+
+
+def write_snapshot(invocation_id, units):
+    directory = open_runtime()
+    temporary = f".{secrets.token_hex(16)}.tmp"
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        descriptor = os.open(temporary, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(descriptor, "w", encoding="ascii") as output:
+                os.fchmod(output.fileno(), 0o600)
+                json.dump({"invocation": invocation_id, "units": units}, output)
+            os.replace(temporary, f"{invocation_id}.json", src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(directory)
+
+
+def take_snapshot(invocation_id):
+    directory = open_runtime()
+    name = f"{invocation_id}.json"
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as source:
+            metadata = os.fstat(source.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != OWNER_UID
+                or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1
+                or metadata.st_size > 4096
+            ):
+                raise PermissionError("unsafe snapshot")
+            saved = json.loads(source.read(4097))
+        if not isinstance(saved, dict) or set(saved) != {"invocation", "units"}:
+            raise ValueError("invalid snapshot")
+        units = saved["units"]
+        if (
+            saved["invocation"] != invocation_id or not isinstance(units, list)
+            or not all(isinstance(unit, str) and unit in UNITS for unit in units)
+            or len(set(units)) != len(units)
+        ):
+            raise ValueError("invalid snapshot identity or unit set")
+        os.unlink(name, dir_fd=directory)
+        return set(units)
+    finally:
+        os.close(directory)
+
+
+def snapshot(invocation_id):
+    if not invocation_valid(invocation_id):
+        log("snapshot skipped because the invocation ID is unavailable")
+        return False
+    if not manager_running() or pause_present(GLOBAL_PAUSE):
+        log("snapshot skipped during shutdown or operator maintenance")
+        return True
+    states = unit_states()
+    if len(states) != len(UNITS):
+        log("snapshot skipped because unit state is incomplete")
+        return False
+    member_paused = pause_present(MEMBER_PAUSE)
+    units = [
+        unit for unit in UNITS
+        if states[unit].available and (not member_paused or unit not in MEMBER_UNITS)
+    ]
+    write_snapshot(invocation_id, units)
+    log(f"snapshot recorded {len(units)} serving units")
+    return True
+
+
+def start_unit(unit):
+    # Do not replace a conflicting job already submitted by an operator or package.
+    result = run_command(SYSTEMCTL, "--no-ask-password", "--no-block", "--job-mode=fail", "start", unit)
+    return result is not None and result.returncode == 0
+
+
+def postgres_ready():
+    result = run_command(
+        "/usr/lib/postgresql/16/bin/pg_isready", "-q", "-t", "2",
+        "-h", "/run/heroeswatch-members-db", "-p", "55439",
+        "-d", "heroeswatch_members", "-U", "heroeswatch_members_app",
+    )
+    return result is not None and result.returncode == 0
+
+
+def http_probe(url, *options, output="%{http_code}"):
+    return run_command(
+        "/usr/bin/curl", "--disable", "--noproxy", "*", "--silent",
+        "--max-time", "2.5", "--output", "/dev/null", "--write-out", output,
+        *options, url,
+    )
+
+
+def http_status(status, url, *options):
+    result = http_probe(url, *options)
+    return result is not None and result.returncode == 0 and result.stdout == status
+
+
+def profile_ready():
+    result = http_probe(NGINX_ORIGIN + "/u/hero/Dj", *SITE_HOST_HEADER,
+                        output="%{http_code}\n%{redirect_url}")
+    if result is None or result.returncode:
+        return False
+    status, _, redirect = result.stdout.partition("\n")
+    if status == "200":
+        return True
+    if status not in ("301", "302", "307", "308") or not redirect:
+        return False
+    try:
+        target = urlsplit(redirect)
+        handle = unquote(target.path).removeprefix("/u/hero/")
+    except ValueError:
+        return False
+    local_origins = {("http", "127.0.0.1:18081"), ("https", "heroeswatch.net")}
+    if (
+        (target.scheme, target.netloc) not in local_origins or target.query or target.fragment
+        or not re.fullmatch(r"/u/hero/(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2})+", target.path)
+        or len(handle) > 256
+        or not all(character in "-_" or character.isalnum() or unicodedata.category(character).startswith("M")
+                   for character in handle)
+    ):
+        return False
+    # Follow one profile alias, always on the original loopback socket.
+    return http_status("200", NGINX_ORIGIN + target.path, *SITE_HOST_HEADER)
+
+
+def xray_tls_ready():
+    result = run_command(
+        "/usr/bin/openssl", "s_client", "-brief", "-connect", "127.0.0.1:8443",
+        "-verify_return_error", "-verify_ip", IP_ADDRESS,
+        "-CAfile", "/etc/ssl/certs/ca-certificates.crt",
+    )
+    return result is not None and result.returncode == 0
+
+
+def report_check(label, ready):
+    log(f"{label}: {'ready' if ready else 'unavailable'}")
+
+
+def readiness_checks(expected):
+    checks = {}
+    if POSTGRES_CLUSTER in expected:
+        checks["member PostgreSQL socket"] = postgres_ready
+    if WEBSITE in expected:
+        checks["website loopback"] = partial(http_status, "200", "http://127.0.0.1:5080/healthz")
+    if NGINX in expected:
+        checks["nginx port 80"] = partial(
+            http_status, "308", "http://127.0.0.1/healthz", *SITE_HOST_HEADER,
+        )
+    if {WEBSITE, NGINX} <= expected:
+        checks["nginx website upstream"] = partial(
+            http_status, "200", NGINX_ORIGIN + "/healthz", *SITE_HOST_HEADER,
+        )
+    if {POSTGRES_CLUSTER, WEBSITE, NGINX} <= expected:
+        checks["member profile through nginx"] = profile_ready
+    if {WEBSITE, NGINX, XRAY} <= expected:
+        checks["Xray website HTTPS"] = partial(
+            http_status, "200", "https://heroeswatch.net/healthz",
+            "--resolve", "heroeswatch.net:443:127.0.0.1",
+        )
+    if MOBILECONFIG in expected:
+        checks["mobileconfig loopback"] = partial(
+            http_status, "200", "http://127.0.0.1:18080" + MOBILECONFIG_PATH,
+        )
+    if {MOBILECONFIG, XRAY} <= expected:
+        checks["Xray IP HTTPS fallback"] = partial(
+            http_status, "200", f"https://{IP_ADDRESS}{MOBILECONFIG_PATH}",
+            "--http1.1", "--connect-to", f"{IP_ADDRESS}:443:127.0.0.1:443",
+        )
+    if XRAY in expected:
+        checks["Xray 8443 certificate handshake"] = xray_tls_ready
+    return checks
+
+
+def verify(expected):
+    if not expected:
+        return True
+    checks = readiness_checks(expected)
+    pending = checks
+    deadline = time.monotonic() + 15
+    for delay in (0, 2, 4, 6):
+        if delay:
+            if time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
+        pending = {label: check for label, check in pending.items() if not check()}
+        states = unit_states()
+        unavailable = {unit for unit in expected if unit not in states or not states[unit].available}
+        if not pending and not unavailable:
+            break
+    for unit in UNITS:
+        if unit in unavailable:
+            log(f"{unit}: did not become active within the verification window")
+    for label in checks:
+        report_check(label, label not in pending)
+    return not (pending or unavailable)
+
+
+def can_recover(state):
+    return (
+        state is not None and state.enabled and state.can_start and not state.job
+        and state.active_state in ("inactive", "failed")
+    )
+
+
+def cluster_can_serve(expected, states):
+    cluster = states.get(POSTGRES_CLUSTER)
+    if POSTGRES_CLUSTER not in expected or cluster is None or not cluster.enabled:
+        return False
+    if cluster.available:
+        return True
+    if cluster.active_state == "deactivating":
+        return False
+    if not cluster.job:
+        # A native Restart= backoff can be pending before systemd exposes a start job.
+        return (
+            cluster.active_state == "activating" and cluster.can_start
+            and cluster.sub_state in ("auto-restart", "auto-restart-queued")
+        )
+    # Confirm a start job, including one already queued by a package script.
+    jobs = run_command(SYSTEMCTL, "--no-pager", "--no-legend", "list-jobs", POSTGRES_CLUSTER)
+    if jobs is not None and jobs.returncode == 0 and jobs.stdout.strip():
+        return any(
+            line.split()[:3] == [cluster.job, POSTGRES_CLUSTER, "start"]
+            for line in jobs.stdout.splitlines()
+        )
+    # With no confirmed start job, require a fresh observation of a serving cluster.
+    refreshed = unit_states().get(POSTGRES_CLUSTER)
+    return refreshed is not None and refreshed.available
+
+
+def restore(invocation_id):
+    if not invocation_valid(invocation_id):
+        log("restore skipped because the invocation ID is unavailable")
+        return False
+    try:
+        expected = take_snapshot(invocation_id)
+    except FileNotFoundError:
+        log("restore skipped because this invocation has no snapshot")
+        return True
+    except (OSError, ValueError):
+        log("restore skipped because this invocation's snapshot could not be validated")
+        return False
+
+    enqueue_failed = False
+    for unit in UNITS:
+        if unit not in expected:
+            continue
+        if not manager_running() or pause_present(GLOBAL_PAUSE):
+            log("restore stopped during shutdown or operator maintenance")
+            return True
+        if unit in MEMBER_UNITS and pause_present(MEMBER_PAUSE):
+            continue
+        states = unit_states()
+        if not can_recover(states.get(unit)):
+            continue
+        # Systemd's Wants= would otherwise start the named cluster implicitly.
+        # After= orders a dependent behind an eligible cluster's pending start.
+        if unit in POSTGRES_DEPENDENTS and not cluster_can_serve(expected, states):
+            log(f"{unit}: skipped because the previously serving member PostgreSQL is unavailable")
+            continue
+        if not manager_running() or pause_present(GLOBAL_PAUSE):
+            log("restore stopped during shutdown or operator maintenance")
+            return True
+        if unit in MEMBER_UNITS and pause_present(MEMBER_PAUSE):
+            continue
+
+        if start_unit(unit):
+            log(f"{unit}: start queued")
+        else:
+            log(f"{unit}: could not queue start")
+            enqueue_failed = True
+
+    if not manager_running() or pause_present(GLOBAL_PAUSE):
+        return True
+    states = unit_states()
+    if len(states) != len(UNITS):
+        log("verification could not read the tracked unit states")
+        return False
+    expected = {unit for unit in expected if states[unit].enabled}
+    if pause_present(MEMBER_PAUSE):
+        expected -= MEMBER_UNITS
+    return verify(expected) and not enqueue_failed
+
+
+def main():
+    if os.geteuid() != OWNER_UID or len(sys.argv) != 2 or sys.argv[1] not in ("snapshot", "restore"):
+        log("expected root-operated snapshot or restore")
+        return 2
+    phase = sys.argv[1]
+    invocation_id = os.environ.get("INVOCATION_ID", "")
+    if not invocation_valid(invocation_id):
+        log(f"{phase} skipped because the invocation ID is unavailable")
+        return 1
+    action, wait_seconds = (snapshot, 125) if phase == "snapshot" else (restore, 5)
+    try:
+        with promotion_lock(wait_seconds) as locked:
+            if locked:
+                return 0 if action(invocation_id) else 1
+            log(f"{phase} skipped because the website promotion lock stayed busy")
+    except (OSError, ValueError, KeyError):
+        log(f"{phase} could not finish safely")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
