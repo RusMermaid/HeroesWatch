@@ -1,0 +1,9 @@
+[Unit]
+Description=Activate approved HeroesWatch website release %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/heroeswatch-activate-release %i
+ExecStopPost=/usr/local/sbin/heroeswatch-activate-release --recover %i
+TimeoutStartSec=130s
+TimeoutStopSec=90s

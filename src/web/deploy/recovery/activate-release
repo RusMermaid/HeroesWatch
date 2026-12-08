@@ -1,0 +1,347 @@
+#!/usr/bin/python3 -I
+"""Activate an installed HeroesWatch release and recover interrupted activations."""
+import fcntl
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+from urllib.parse import unquote, urlsplit
+
+BASE = Path("/opt/heroeswatch")
+PROC = Path("/proc")
+MAINTENANCE = (
+    Path("/run/heroeswatch-maintenance.pause"),
+    Path("/run/heroeswatch-member-maintenance"),
+)
+WEB = "heroeswatch.service"
+BOOT_GUARD = "heroeswatch-restore-release.service"
+APT = "apt-daily-upgrade.service"
+DLL = "HeroesWatch.Web.dll"
+WEB_URL = "http://127.0.0.1:5080"
+PROXY_URL = "http://127.0.0.1:18081"
+PROFILE = "/u/hero/RusMermaid"
+SYSTEMCTL = "/usr/bin/systemctl"
+CURL = "/usr/bin/curl"
+OWNER = 0
+GROUP = 0
+READY_TIMEOUT = 45
+LOCK_WAIT = 10
+SHA = re.compile(r"[0-9a-f]{40}")
+# The SDK emits the informational version as a .NET custom attribute string.
+VERSION = re.compile(rb"\x01\x00(.)((?:[0-9]+\.){2,3}[0-9]+"
+                     rb"(?:-[0-9A-Za-z.-]+)?\+([0-9a-f]{40}))\x00\x00", re.DOTALL)
+
+
+class ReleaseError(Exception):
+    pass
+
+
+def checked(path, kind):
+    metadata = path.lstat()
+    if (stat.S_IFMT(metadata.st_mode) != kind or metadata.st_uid != OWNER
+            or metadata.st_gid != GROUP
+            or (kind != stat.S_IFLNK and metadata.st_mode & 0o022)
+            or (kind == stat.S_IFREG and metadata.st_nlink != 1)):
+        raise ReleaseError(f"Unsafe release path: {path}")
+    return metadata
+
+
+def release_path(revision):
+    return BASE / "releases" / revision[:12]
+
+
+def validate_release(path, expected=None):
+    checked(path, stat.S_IFDIR)
+    for directory, children, files in os.walk(path, onerror=raise_walk_error):
+        directory = Path(directory)
+        for child in children:
+            checked(directory / child, stat.S_IFDIR)
+        for name in files:
+            checked(directory / name, stat.S_IFREG)
+    assembly = path / DLL
+    checked(assembly, stat.S_IFREG)
+    versions = {sha.decode("ascii") for size, version, sha in VERSION.findall(assembly.read_bytes())
+                if size[0] == len(version)}
+    if len(versions) != 1:
+        raise ReleaseError(f"Expected one SDK commit revision in {assembly}.")
+    revision = versions.pop()
+    if path != release_path(revision) or (expected is not None and revision != expected):
+        raise ReleaseError(f"Embedded commit does not match the release directory or requested commit: {path}")
+    return revision
+
+
+def raise_walk_error(error):
+    raise error
+
+
+def current_target():
+    path = BASE / "current"
+    checked(path, stat.S_IFLNK)
+    target = os.readlink(path)
+    if not re.fullmatch(re.escape(str(BASE / "releases")) + r"/[0-9a-f]{12}", target):
+        raise ReleaseError("Current must select an absolute managed release path.")
+    return Path(target)
+
+
+def sync_base():
+    directory = os.open(BASE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def pending_path():
+    return BASE / ".activation.pending"
+
+
+def write_pending(previous, candidate):
+    temporary = BASE / ".activation.pending.new"
+    temporary.unlink(missing_ok=True)
+    with temporary.open("x", encoding="ascii") as handle:
+        handle.write(f"{previous}\n{candidate}\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    temporary.replace(pending_path())
+    sync_base()
+
+
+def clear_pending():
+    pending_path().unlink()
+    sync_base()
+
+
+def select_release(path):
+    temporary = BASE / ".current.next"
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(path)
+    temporary.replace(BASE / "current")
+    sync_base()
+
+
+def maintenance_active():
+    return any(os.path.lexists(marker) for marker in MAINTENANCE)
+
+
+def run(*arguments, timeout=5):
+    return subprocess.run(arguments, check=False, capture_output=True, text=True,
+                          timeout=timeout, env={"LANG": "C", "PATH": "/usr/bin:/bin"})
+
+
+def unit_properties(unit, *properties):
+    result = run(SYSTEMCTL, "show", unit, f"--property={','.join(properties)}")
+    if result.returncode:
+        raise ReleaseError(f"Could not check the effective state of {unit}.")
+    return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
+
+def apt_inactive():
+    return unit_properties(APT, "ActiveState").get("ActiveState") in ("inactive", "failed")
+
+
+def require_managed_service():
+    required = {
+        "LoadState": "loaded",
+        "UnitFileState": "enabled",
+        "DynamicUser": "yes",
+        "ProtectSystem": "strict",
+        "StateDirectory": "heroeswatch",
+        "ReadWritePaths": "",
+        "RootDirectory": "",
+        "RootImage": "",
+        "WorkingDirectory": str(BASE / "current"),
+    }
+    service = unit_properties(WEB, *required, "ExecStart")
+    command = f"argv[]=/usr/bin/dotnet {BASE / 'current' / DLL} ;"
+    if (any(service.get(key) != value for key, value in required.items())
+            or command not in service.get("ExecStart", "")):
+        raise ReleaseError("The effective website service does not use the managed release and state paths.")
+
+
+def running_from(path):
+    service = unit_properties(WEB, "ActiveState", "SubState", "MainPID", "Job")
+    pid = service.get("MainPID", "")
+    if (service.get("ActiveState") != "active" or service.get("SubState") != "running"
+            or service.get("Job") != "" or not pid.isdecimal() or pid == "0"):
+        return False
+    try:
+        return os.readlink(PROC / pid / "cwd") == str(path)
+    except FileNotFoundError:
+        return False
+
+
+def probe(base_url, route):
+    return run(CURL, "-q", "--noproxy", "*", "--silent", "--max-time", "2",
+               "--output", "/dev/null", "--write-out", "%{http_code}\n%{redirect_url}",
+               "--header", "Host: heroeswatch.net", base_url + route, timeout=3)
+
+
+def route_ready(base_url, route):
+    response = probe(base_url, route)
+    status, _, redirect = response.stdout.partition("\n")
+    if response.returncode or status == "200" or route != PROFILE:
+        return response.returncode == 0 and status == "200"
+    if status not in ("301", "302", "307", "308") or not redirect:
+        return False
+    try:
+        target = urlsplit(redirect)
+        local = urlsplit(base_url)
+        origins = {(local.scheme, local.netloc), ("https", "heroeswatch.net")}
+        handle = unquote(target.path).removeprefix("/u/hero/")
+    except ValueError:
+        return False
+    if ((target.scheme, target.netloc) not in origins
+            or target.query or target.fragment or not target.path.startswith("/u/hero/")
+            or not re.fullmatch(r"/u/hero/(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2})+", target.path)
+            or len(handle) > 256
+            or not all(character in "-_" or character.isalnum()
+                       or unicodedata.category(character).startswith("M") for character in handle)):
+        return False
+    # Follow one canonical alias against the same loopback socket, never via external DNS.
+    response = probe(base_url, target.path)
+    return response.returncode == 0 and response.stdout.partition("\n")[0] == "200"
+
+
+def ready(path):
+    return running_from(path) and route_ready(WEB_URL, "/healthz") and route_ready(WEB_URL, PROFILE)
+
+
+def restart_web_and_wait(path):
+    # Database and proxy are independently managed. Queue a restart of the web unit only.
+    result = run(SYSTEMCTL, "--no-block", "--job-mode=ignore-dependencies", "restart", WEB)
+    if result.returncode:
+        return False
+    deadline = time.monotonic() + READY_TIMEOUT
+    while time.monotonic() < deadline:
+        if ready(path):
+            return True
+        time.sleep(1)
+    return False
+
+
+def remove_temporary_paths():
+    for temporary in (BASE / ".activation.pending.new", BASE / ".current.next"):
+        temporary.unlink(missing_ok=True)
+
+
+def recover(expected=None, *, before_start=False, during_activation=False):
+    pending = pending_path()
+    if not os.path.lexists(pending):
+        remove_temporary_paths()
+        return
+    metadata = checked(pending, stat.S_IFREG)
+    if metadata.st_size != 82 or metadata.st_mode & 0o077:
+        raise ReleaseError("Invalid pending release record.")
+    previous, candidate = pending.read_text(encoding="ascii").splitlines()
+    if not SHA.fullmatch(previous) or not SHA.fullmatch(candidate) or previous == candidate:
+        raise ReleaseError("Invalid pending release revisions.")
+    if expected is not None and expected != candidate:
+        return
+    fallback = release_path(previous)
+    if current_target() not in (fallback, release_path(candidate)):
+        raise ReleaseError("Current release changed outside the interrupted activation. Inspect it before recovery.")
+    validate_release(fallback, previous)
+    select_release(fallback)
+    remove_temporary_paths()
+    if before_start:
+        clear_pending()
+        print(f"Restored previous release {previous} before website startup.", flush=True)
+        return
+
+    if maintenance_active() or run(SYSTEMCTL, "is-system-running").stdout.strip() not in (
+            "running", "degraded", "starting"):
+        raise ReleaseError(f"Restored {previous}; website restart deferred while maintenance or shutdown is active.")
+    if not during_activation and not apt_inactive():
+        raise ReleaseError(f"Restored {previous}; website restart deferred while unattended apt is active.")
+    require_managed_service()
+    if not ready(fallback) and not restart_web_and_wait(fallback):
+        raise ReleaseError(f"Restored {previous}; fallback did not pass website and member readiness.")
+    clear_pending()
+    print(f"Restored and verified previous release {previous}.", flush=True)
+    if not route_ready(PROXY_URL, PROFILE):
+        raise ReleaseError("The restored website is ready locally, but the nginx profile check failed.")
+
+
+def activate(revision):
+    if maintenance_active():
+        raise ReleaseError("A website or shared-host maintenance hold is active.")
+    if unit_properties(BOOT_GUARD, "ActiveState").get("ActiveState") != "active":
+        raise ReleaseError("The website boot recovery guard is not active.")
+    if not apt_inactive():
+        raise ReleaseError("Unattended apt is active.")
+    if os.path.lexists(pending_path()):
+        raise ReleaseError("An interrupted activation requires recovery before another promotion.")
+    require_managed_service()
+    fallback = current_target()
+    candidate = release_path(revision)
+    previous = validate_release(fallback)
+    validate_release(candidate, revision)
+    if not ready(fallback) or not route_ready(PROXY_URL, PROFILE):
+        raise ReleaseError("The current website is stopped, unmanaged, or failed its baseline readiness checks.")
+    if candidate == fallback:
+        print(f"Release {revision} is already active and ready.", flush=True)
+        return
+    if maintenance_active():
+        raise ReleaseError("A website or shared-host maintenance hold is active.")
+    write_pending(previous, revision)
+    try:
+        select_release(candidate)
+        if not restart_web_and_wait(candidate):
+            raise ReleaseError(f"Release {revision} failed website or member readiness.")
+    except (OSError, subprocess.TimeoutExpired, ReleaseError):
+        recover(revision, during_activation=True)
+        raise
+    clear_pending()
+    if not route_ready(PROXY_URL, PROFILE):
+        raise ReleaseError(f"Release {revision} is ready locally, but the nginx profile check failed.")
+    print(f"Activated and verified release {revision}.", flush=True)
+
+
+def locked_action(action, revision):
+    for directory in (BASE.parent, BASE, BASE / "releases"):
+        checked(directory, stat.S_IFDIR)
+    lock = BASE / ".recovery.lock"
+    with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as handle:
+        metadata = checked(lock, stat.S_IFREG)
+        if metadata.st_mode & 0o077:
+            raise ReleaseError("Recovery lock permissions must restrict access to root.")
+        deadline = time.monotonic() + (0 if action == "activate" else LOCK_WAIT)
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ReleaseError("Another release or recovery operation holds the lock.")
+                time.sleep(0.25)
+        if action == "activate":
+            activate(revision)
+        else:
+            recover(revision, before_start=action == "--recover-before-start")
+
+
+def main(argv):
+    if os.geteuid() != OWNER:
+        raise ReleaseError("Run the installed release service as root.")
+    match argv:
+        case [revision] if SHA.fullmatch(revision):
+            locked_action("activate", revision)
+        case ["--recover", revision] if SHA.fullmatch(revision):
+            locked_action("--recover", revision)
+        case ["--recover-before-start"]:
+            locked_action("--recover-before-start", None)
+        case _:
+            raise ReleaseError("Usage: activate-release SHA | --recover SHA | --recover-before-start")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, subprocess.TimeoutExpired, ReleaseError) as error:
+        print(f"HeroesWatch release: {error}", file=sys.stderr, flush=True)
+        sys.exit(1)

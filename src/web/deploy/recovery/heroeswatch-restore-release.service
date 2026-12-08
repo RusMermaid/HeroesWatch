@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore the previous HeroesWatch website release after interrupted activation
+Before=heroeswatch.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sh -ec 'if [ -e /opt/heroeswatch/.activation.pending ] || [ -L /opt/heroeswatch/.activation.pending ]; then /usr/bin/install -o root -g root -m 0600 /dev/null /run/heroeswatch-release-recovery-blocked; fi'
+ExecStart=/usr/local/sbin/heroeswatch-activate-release --recover-before-start
+ExecStartPost=/usr/bin/rm -f /run/heroeswatch-release-recovery-blocked
+TimeoutStartSec=20s
+
+[Install]
+WantedBy=multi-user.target heroeswatch.service
