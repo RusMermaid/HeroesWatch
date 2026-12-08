@@ -59,6 +59,19 @@ internal static class AuthPrivacyChecks
 
         var store = new AccountStore(directory, clock);
         using var session = new MemberSession(provider, new FixtureEnvironment(), store, clock);
+        using (var oldStore = new SignInHandoffs(directory, provider, clock))
+        {
+            var oldFlow = new AccountFlow(Nonce: "pre-upgrade-nonce", Provider: "Google");
+            var oldKey = oldStore.Save(SignInHandoffs.ProviderStart, oldFlow, expires);
+            var oldRequest = Request("s." + oldKey);
+            var oldState = new AuthenticationProperties { IssuedUtc = clock.GetUtcNow(), ExpiresUtc = expires };
+            oldState.Items["hw:flow"] = oldFlow.Nonce;
+            var oldExternal = session.StoreExternal(oldRequest, identity, oldState);
+            using var oldProof = session.TakeExternal(oldExternal, out _);
+            Expect(oldProof is not null && session.MatchChallenge(oldRequest, identity, oldState) is { } matched &&
+                session.ConsumeFlow(oldRequest, matched) && session.MatchChallenge(oldRequest, identity, oldState) is null,
+                "A still-valid callback from before the rollout uses its original one-time challenge.");
+        }
         var original = Request();
         Expect(session.SaveFlow(original, new AccountFlow(Provider: "Google", Subject: Subject, Email: Email), expires),
             "The pending synthetic provider flow can be created.");
@@ -109,24 +122,34 @@ internal static class AuthPrivacyChecks
         var clock = new FixtureClock();
         var store = new AccountStore(directory, clock);
         store.Initialize();
-        var state = new SignInHandoffs(directory, protection, clock, startCapacity: 1, continuationCapacity: 1);
+        var state = new SignInHandoffs(directory, protection, clock, startCapacity: 2, continuationCapacity: 1);
         using var session = new MemberSession(new FixtureEnvironment(), store, clock, state);
         var google = new ExternalProvider("Google", "Google", "/signin-google");
         var first = Request();
-        Expect(session.ChallengeProvider(first, google, link: false) is ChallengeResult,
-            "The first provider start enters its own pool.");
-        Expect(session.ChallengeProvider(Request(), google, link: false) is LocalRedirectResult,
-            "The synthetic single-slot startup pool is full.");
-        var firstKey = FlowCookie(first);
-        var started = session.ReadFlow(Request(firstKey))!;
-        var external = session.StoreExternal(new ExternalIdentity("Google", Subject, Email, false), started.ExpiresAt);
-        Expect(external is not null, "A full provider-start pool leaves capacity for its validated callback.");
+        var firstChallenge = (ChallengeResult)session.ChallengeProvider(first, google, link: false);
+        var guestCookie = FlowCookie(first);
+        var other = Request(guestCookie);
+        var yandex = new ExternalProvider("Yandex", "Yandex", "/signin-yandex");
+        Expect(session.ChallengeProvider(other, yandex, link: false) is ChallengeResult &&
+            !Directory.EnumerateFiles(Path.Combine(directory, "handoffs"), "*.state*", SearchOption.AllDirectories).Any(),
+            "Independent Google and Yandex starts consume no server handoff capacity.");
+        var verified = new ExternalIdentity("Google", Subject, Email, false);
+        Expect(FlowCookie(other) != guestCookie &&
+            session.MatchChallenge(Request(FlowCookie(other)), verified, firstChallenge.Properties) is null &&
+            session.MatchChallenge(Request(), verified, firstChallenge.Properties) is null &&
+            session.MatchChallenge(Request(guestCookie), verified with { Provider = "Yandex" }, firstChallenge.Properties) is null,
+            "Guest state requires its original provider and the browser's current matching nonce.");
+        var started = session.MatchChallenge(Request(guestCookie), verified, firstChallenge.Properties)!;
+        var external = session.StoreExternal(Request(guestCookie), verified, firstChallenge.Properties);
+        Expect(external is not null, "A verified callback fits the independent protected handoff pool.");
+        string firstKey;
         using (var admitted = session.TakeExternal(external, out var identity))
         {
             Expect(admitted is not null && identity?.Subject == Subject &&
                 session.TakeExternal(external, out _) is null, "A claimed callback is single use.");
-            var callback = Request(firstKey);
-            Expect(session.ConsumeFlow(callback, started), "The separate challenge retains its one-use nonce check.");
+            var callback = Request(guestCookie);
+            Expect(session.ConsumeFlow(callback, started) && !session.ConsumeFlow(Request(guestCookie), started),
+                "Only one completion can consume the verified guest's nonce.");
             Expect(session.SaveFlow(callback, new AccountFlow(Provider: "Google", Subject: Subject, Email: Email),
                 started.ExpiresAt, admittedProvider: admitted), "Mailbox proof inherits an already-admitted callback slot.");
             firstKey = FlowCookie(callback);
@@ -182,13 +205,13 @@ internal static class AuthPrivacyChecks
         Expect(usable is { Subject: Subject, Token: not null } && usable.ExpiresAt == started.ExpiresAt &&
             session.ReadFlow(Request(firstKey)) is null, "Successful mail delivery publishes one receipt with the original deadline.");
 
-        Expect(session.ChallengeProvider(Request(), google, link: false) is ChallengeResult, "Refill the startup fixture.");
-        var switchAttempt = Request(key);
-        Expect(session.ChallengeProvider(switchAttempt, google, link: false) is LocalRedirectResult &&
-            session.ReadFlow(Request(key))?.Token == usable!.Token, "A declined provider start preserves the existing mail receipt.");
+        var anotherBrowser = Request();
+        var nextChallenge = (ChallengeResult)session.ChallengeProvider(anotherBrowser, google, link: false);
+        Expect(Directory.GetFiles(Path.Combine(directory, "handoffs", "starts"), "*.state").Length == 1,
+            "Another guest can start while the continuation pool is full, with just the original verified nonce recorded.");
         Expect(store.ConsumeEmailChallenge(usable!.Token!, code!)?.Email == Email &&
             store.ConsumeEmailChallenge(usable.Token!, code!) is null,
-            "The previously delivered code remains usable exactly once after a refused switch.");
+            "The previously delivered code remains usable exactly once during other guests' provider challenges.");
 
         using (var inFlight = session.PrepareFlow(Request(key), usable with { Token = "fixture-next-code" }, usable.ExpiresAt, usable))
         {
@@ -197,6 +220,22 @@ internal static class AuthPrivacyChecks
             Expect(!inFlight!.Publish(), "A reset during submission revokes the claimed source.");
         }
         Expect(session.ReadFlow(Request(key)) is null, "A failed submission cannot undo an explicit reset.");
+        Expect(session.StoreExternal(Request(guestCookie), verified, firstChallenge.Properties) is null &&
+            !Directory.EnumerateFiles(Path.Combine(directory, "handoffs", "continuations"), "*.state").Any(),
+            "Even with room in both pools, replaying a verified callback cannot issue a second identity proof.");
+        var nextCookie = FlowCookie(anotherBrowser);
+        var nextExternal = session.StoreExternal(Request(nextCookie), verified, nextChallenge.Properties);
+        session.ClearFlow(Request(nextCookie));
+        using var copiedProof = session.TakeExternal(nextExternal, out _);
+        Expect(copiedProof is not null && session.MatchChallenge(Request(nextCookie), verified, nextChallenge.Properties) is { } cancelled &&
+            !session.ConsumeFlow(Request(nextCookie), cancelled),
+            "Explicit reset revokes a verified guest even if a browser restores both older cookies.");
+        clock.Advance(started.ExpiresAt - clock.GetUtcNow() - TimeSpan.FromTicks(1));
+        Expect(session.MatchChallenge(Request(guestCookie), verified, firstChallenge.Properties) is not null,
+            "The original guest binding is current immediately before its deadline.");
+        clock.Advance(TimeSpan.FromTicks(1));
+        Expect(session.MatchChallenge(Request(guestCookie), verified, firstChallenge.Properties) is null,
+            "The same guest binding expires at its exact original five-minute deadline.");
     }
 
     private static DefaultHttpContext Request(string? reference = null)

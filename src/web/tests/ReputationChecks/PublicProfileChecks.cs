@@ -60,7 +60,7 @@ internal static partial class AccountChecks
         ExpectPublicPage(await outsider.PageAsync(otherUrl), otherPublic.DisplayName, "Approved Captain", 4, 4);
         ExpectPublicPage(await other.PageAsync(otherUrl), otherPublic.DisplayName, "Approved Captain", 4, 4, isOwner: true);
         ExpectPublicPage(await djBrowser.PageAsync(otherUrl), otherPublic.DisplayName, "Approved Captain", 4, 4);
-        await CheckSourceRowsAsync(store, outsider, owner, djBrowser, founder, dj, clock);
+        await CheckSourceRowsAsync(store, outsider, owner, djBrowser, founder, dj, clock, directory);
         Expect(transport.Calls == before, "Public ranking and ownership lookups never request a forum profile.");
 
         Expect(store.SetNickname(newcomer.Id, "Founder") == NicknameResult.Saved,
@@ -138,14 +138,32 @@ internal static partial class AccountChecks
     }
 
     private static async Task CheckSourceRowsAsync(AccountStore store, TestBrowser guest, TestBrowser founderBrowser,
-        TestBrowser djBrowser, Member founder, Member dj, FixtureClock clock)
+        TestBrowser djBrowser, Member founder, Member dj, FixtureClock clock, string directory)
     {
         const string djUrl = "/u/hero/Dj";
         store.AwardReputation([new("legacy-dj", dj.Email, 19, "Historic map review")]);
         ExpectPublicPage(await guest.PageAsync(djUrl), "Dj", "Dj", status: "Founder");
-        RecordReading(store, dj, "Dj", 4, 3, authenticated: false);
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+               { DataSource = Path.Combine(directory, "accounts.sqlite3") }.ToString()))
+        {
+            db.Open();
+            using var historical = db.CreateCommand();
+            historical.CommandText = """
+                UPDATE member_forum_reputation SET quality_points = 4, red_stars = 3, captured_at = $now
+                WHERE member_id = $id AND authenticated_source = 0;
+                """;
+            historical.Parameters.AddWithValue("$now", clock.GetUtcNow().ToUnixTimeSeconds());
+            historical.Parameters.AddWithValue("$id", dj.Id);
+            Expect(historical.ExecuteNonQuery() == 1, "A historical cache can exist before HTTPS verification.");
+        }
         Expect(store.GetReputation(dj.Id).Forum is { QualityPoints: 4, RedStars: 3, IsAuthenticated: false },
             "A cached historical reading remains intact in the member's private settings.");
+        ExpectPublicPage(await guest.PageAsync(djUrl), "Dj", "Dj", status: "Founder");
+        var disallowed = store.TryBeginReputationRefresh(dj.Id)
+            ?? throw new InvalidOperationException("The historical reading needs a new check.");
+        store.FinishReputationRefresh(disallowed, new("Dj", 99, 5));
+        Expect(store.GetReputation(dj.Id).Forum is { QualityPoints: 4, RedStars: 3, IsAuthenticated: false },
+            "An unauthenticated result cannot replace the existing private history.");
         ExpectPublicPage(await guest.PageAsync(djUrl), "Dj", "Dj", status: "Founder");
         clock.Advance(TimeSpan.FromDays(1));
         RecordReading(store, dj, "Dj", 4, 3);
@@ -207,12 +225,11 @@ internal static partial class AccountChecks
         transaction.Commit();
     }
 
-    private static void RecordReading(AccountStore store, Member member, string handle, int points, int stars,
-        bool authenticated = true)
+    private static void RecordReading(AccountStore store, Member member, string handle, int points, int stars)
     {
         Expect(store.SetReputationFollow(member.Id, handle), "Fixture source must be eligible.");
         var lease = store.TryBeginReputationRefresh(member.Id) ?? throw new InvalidOperationException("Fixture source must be due.");
-        store.FinishReputationRefresh(lease, new(handle, points, stars, IsAuthenticated: authenticated));
+        store.FinishReputationRefresh(lease, new(handle, points, stars, IsAuthenticated: true));
     }
 
     private static void ExpectPublicPage(IDocument page, string name, string? verifiedHandle = null,

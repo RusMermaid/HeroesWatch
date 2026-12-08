@@ -136,6 +136,9 @@ public static class ExternalAuthenticationExtensions
         options.SignInScheme = ExternalSignIn.CookieScheme;
         options.CallbackPath = provider.CallbackPath;
         options.UsePkce = true;
+        // The site has a single active flow per browser. Make earlier framework correlation
+        // cookies visible on the next challenge so repeated starts do not accumulate them.
+        options.CorrelationCookie.Path = "/";
         options.SaveTokens = false;
         options.RemoteAuthenticationTimeout = SignInLifetime.Duration;
         options.Backchannel = new HttpClient(new SocketsHttpHandler
@@ -170,6 +173,9 @@ public static class ExternalAuthenticationExtensions
         options.Events.OnRedirectToAuthorizationEndpoint = context =>
         {
             SetPrivateResponseHeaders(context.Response);
+            var correlation = context.Options.CorrelationCookie;
+            foreach (var name in context.Request.Cookies.Keys.Where(key => key.StartsWith(correlation.Name!, StringComparison.Ordinal)))
+                context.Response.Cookies.Delete(name, correlation.Build(context.HttpContext));
             context.Response.Redirect(context.RedirectUri);
             return Task.CompletedTask;
         };
@@ -179,9 +185,7 @@ public static class ExternalAuthenticationExtensions
             var session = context.HttpContext.RequestServices.GetRequiredService<MemberSession>();
             var identity = ExternalSignIn.ReadProviderIdentity(context.Principal);
             if (!RedirectHttpResult.IsLocalUrl(context.ReturnUri) ||
-                !SignInLifetime.IsCurrent(context.Properties, context.Options.TimeProvider!.GetUtcNow()) ||
-                identity is null || !MemberSession.MatchesChallenge(session.ReadFlow(context.HttpContext), identity, context.Properties!) ||
-                session.StoreExternal(identity, context.Properties!.ExpiresUtc!.Value) is not { } reference)
+                identity is null || session.StoreExternal(context.HttpContext, identity, context.Properties) is not { } reference)
             {
                 context.HandleResponse();
                 context.Response.Redirect("/login?error=external");

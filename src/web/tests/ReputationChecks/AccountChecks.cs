@@ -24,12 +24,21 @@ internal static partial class AccountChecks
         var member = AddMember(store, "ranger@example.test");
         store.ImportCommunityRoster([new("captain@example.test", rosterHandle)]);
         var verified = AddMember(store, "captain@example.test");
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+               { DataSource = Path.Combine(directory, "accounts.sqlite3") }.ToString()))
+        {
+            db.Open();
+            using var existing = db.CreateCommand();
+            existing.CommandText = "DELETE FROM member_forum_reputation WHERE member_id = $id;";
+            existing.Parameters.AddWithValue("$id", verified.Id);
+            Expect(existing.ExecuteNonQuery() == 1, "Model a previously claimed roster link with no follow decision.");
+        }
+        store.SaveCommunityProfile(verified.Id, "Unverified Captain Shortcut");
         var founder = AddMember(store, "founder@example.test");
         var dj = AddMember(store, "dj-founder@example.test");
-        store.ImportCommunityRoster([new(dj.Email, "Dj")]);
         store.SaveCommunityProfile(founder.Id, rosterHandle);
         store = new AccountStore(directory, clock, founderMemberId: founder.Id);
-        Expect(store.GetPublicProfileByHandle("Dj") is { Status: MemberStatus.Member, HasFounderBadge: false } &&
+        Expect(store.GetPublicProfileForMember(dj.Id) is { Status: MemberStatus.Member, HasFounderBadge: false } &&
             store.GetPublicProfileForMember(founder.Id) is { Status: MemberStatus.Member, HasFounderBadge: true },
             "Every account starts as Member. A nickname or configured numeric badge cannot assign status.");
         AssignFixtureStatuses(directory, (founder.Id, MemberStatus.Founder), (dj.Id, MemberStatus.Founder));
@@ -107,11 +116,18 @@ internal static partial class AccountChecks
         Expect(profile.QuerySelector("h1")?.TextContent.Trim() == "Account settings" &&
             profile.Title?.StartsWith("Account settings", StringComparison.Ordinal) == true,
             "The signed-in landing page identifies the personal profile and its reputation.");
+        await PostAccountFormAsync(browser, "SaveCommunityProfile", [new("CommunityProfile", handle)]);
+        var shortcutOnly = await browser.SettledAccountAsync(queue);
+        Expect(shortcutOnly.QuerySelector(".account-reputation-profile") is null &&
+            store.GetReputation(member.Id) is { FollowedHandle: null, HasFollowDecision: false } && transport.Calls == 0,
+            "Saving a private shortcut and opening Account settings do not subscribe to it or fetch it.");
         using (var csrf = await browser.PostAsync("/account?handler=FollowReputation", [new("handle", handle)]))
             Expect(csrf.StatusCode == HttpStatusCode.BadRequest, "The consent action requires an antiforgery token.");
-        await PostAccountFormAsync(browser, "SaveCommunityProfile", [new("CommunityProfile", handle)]);
+        Expect(store.GetReputation(member.Id).FollowedHandle is null && transport.Calls == 0,
+            "An unconfirmed request leaves the private shortcut untouched.");
         try
         {
+            await PostAccountFormAsync(browser, "FollowReputation", [new("handle", handle)]);
             var fastProfile = await browser.PageAsync("/account").WaitAsync(TimeSpan.FromSeconds(3));
             await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
             ExpectSettings(fastProfile);
@@ -125,7 +141,7 @@ internal static partial class AccountChecks
         var bookmarked = await browser.SettledAccountAsync(queue);
         Expect(transport.Calls == 1 && bookmarked.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle &&
             bookmarked.QuerySelector(".account-verified-community, #forum-reputation-visibility") is null,
-            "A saved private shortcut refreshes without another click and has no public visibility control.");
+            "A selected private source refreshes in the background and has no public visibility control.");
 
         await PostAccountFormAsync(browser, "SaveNickname", [new("Nickname", "Fixture Lookout")]);
         var followed = await browser.PageAsync("/account");
@@ -143,8 +159,13 @@ internal static partial class AccountChecks
         browser = await TestBrowser.SignInAsync(client, member.Id);
         unavailable = true;
         await CheckAnonymousReadingAsync(store, outsider, member, transport, queue);
+        await browser.SettledAccountAsync(queue);
+        using (var csrf = await browser.PostAsync("/account?handler=RefreshReputation", []))
+            Expect(csrf.StatusCode == HttpStatusCode.BadRequest, "The refresh action requires an antiforgery token.");
+        Expect(transport.Calls == 1, "Opening Account settings and unconfirmed refresh requests cannot check a due source.");
+        await PostAccountFormAsync(browser, "RefreshReputation");
         var stale = await browser.SettledAccountAsync(queue);
-        Expect(transport.Calls == 2, "The scheduled refresh was attempted once.");
+        Expect(transport.Calls == 2, "A confirmed refresh was attempted once.");
         ExpectReading(stale.QuerySelector("#reputation-forum"), 12, 3);
         ExpectSettings(stale);
 
@@ -158,23 +179,28 @@ internal static partial class AccountChecks
         browser = await TestBrowser.SignInAsync(client, member.Id);
         var restarted = new AccountStore(directory, clock, founderMemberId: founder.Id);
         restarted.Initialize();
-        Expect(!restarted.TryStartAutomaticReputationFollow(member.Id, handle) &&
-            restarted.GetReputation(member.Id).FollowedHandle is null,
+        Expect(restarted.GetReputation(member.Id) is { FollowedHandle: null, HasFollowDecision: true },
             "Restarting the application cannot resume a paused source.");
         ExpectSettings(await browser.PageAsync("/account"));
         Expect(transport.Calls == 2, "Later visits honour the pause even when the source would be due.");
         var approvedBrowser = await TestBrowser.SignInAsync(client, verified.Id);
+        await approvedBrowser.SettledAccountAsync(queue);
+        Expect(transport.Calls == 2 &&
+            store.GetReputation(verified.Id) is { FollowedHandle: null, HasFollowDecision: false },
+            "Opening settings for an old verified roster link leaves the follow decision untouched.");
+        queue.QueueDueVerifiedFollows();
         var noReading = await approvedBrowser.SettledAccountAsync(queue);
-        Expect(transport.Calls == 3 &&
+        Expect(transport.Calls == 3 && store.GetReputation(verified.Id).FollowedHandle == rosterHandle &&
             noReading.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == rosterHandle &&
             noReading.QuerySelector("#reputation-forum .forum-reputation-status")?.TextContent.Trim() == "Unavailable",
-            "A failed first read of a verified profile is shown as unavailable.");
+            "The scheduler initializes an older roster consent using the verified handle, and a failed read shows as unavailable.");
         ExpectSettings(noReading);
 
         clock.Advance(TimeSpan.FromDays(1));
         browser = await TestBrowser.SignInAsync(client, member.Id);
         approvedBrowser = await TestBrowser.SignInAsync(client, verified.Id);
         unavailable = false;
+        queue.QueueDueVerifiedFollows();
         var approved = await approvedBrowser.SettledAccountAsync(queue);
         Expect(transport.Calls == 4 && approved.QuerySelector(".account-verified-community") is not null &&
             approved.QuerySelector(".account-reputation-profile") is not null,
@@ -192,6 +218,7 @@ internal static partial class AccountChecks
 
         var founderBrowser = await TestBrowser.SignInAsync(client, founder.Id);
         unavailable = true;
+        await PostAccountFormAsync(founderBrowser, "FollowReputation", [new("handle", rosterHandle)]);
         var founderPending = await founderBrowser.SettledAccountAsync(queue);
         ExpectSettings(founderPending, founderBadge: true);
         Expect(founderPending.QuerySelector("#reputation-forum .forum-reputation-status")?.TextContent.Trim() == "Unavailable",
@@ -199,7 +226,12 @@ internal static partial class AccountChecks
 
         unavailable = false;
         clock.Advance(TimeSpan.FromHours(2));
+        var beforePrivateCheck = transport.Calls;
+        Expect(store.GetDueVerifiedReputationFollows(32).Count == 0,
+            "A due private follow cannot enter automatic polling, even when it uses another account's verified name.");
+        await PostAccountFormAsync(founderBrowser, "RefreshReputation");
         var founderRead = await founderBrowser.SettledAccountAsync(queue);
+        Expect(transport.Calls == beforePrivateCheck + 1, "An explicit refresh can update the private reading.");
         ExpectSettings(founderRead, founderBadge: true);
         ExpectReading(founderRead.QuerySelector("#reputation-forum"), 4, 4);
         Expect(founderRead.QuerySelector(".account-verified-community") is null,
@@ -209,6 +241,7 @@ internal static partial class AccountChecks
         Expect((await browser.PageAsync("/account")).QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle,
             "The member can resume a deliberately paused source.");
         await browser.SettledAccountAsync(queue);
+        store.ImportCommunityRoster([new(dj.Email, "Dj")]);
         var djBrowser = await TestBrowser.SignInAsync(client, dj.Id);
         await CheckPublicPagesAsync(store, outsider, founderBrowser, approvedBrowser, djBrowser,
             founder, verified, dj, transport, clock, directory);
@@ -282,9 +315,10 @@ internal static partial class AccountChecks
         var fresh = AddMember(store, "onboarding@example.test");
         var browser = await TestBrowser.SignInAsync(client, fresh.Id);
         var profile = await browser.PageAsync("/account");
-        Expect(profile.QuerySelector("input[type=checkbox][name=FollowNicknameReputation][checked]") is not null,
-            "An eligible new nickname can be used as the initial forum source in the same save.");
-        await PostAccountFormAsync(browser, "SaveNickname", [new("Nickname", "Harbour Lookout")]);
+        Expect(profile.QuerySelector("input[type=checkbox][name=FollowNicknameReputation]:not([checked])") is not null,
+            "The nickname form offers a forum lookup with consent left unselected.");
+        await PostAccountFormAsync(browser, "SaveNickname",
+            [new("Nickname", "Harbour Lookout"), new("FollowNicknameReputation", "true")]);
         var saved = await browser.SettledAccountAsync(queue);
         Expect(store.GetReputation(fresh.Id).FollowedHandle == "Harbour Lookout" && transport.Calls == initialCalls + 1 &&
             saved.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == "Harbour Lookout",
@@ -294,16 +328,17 @@ internal static partial class AccountChecks
         store.SaveCommunityProfile(optedOut.Id, "Saved Lookout");
         var localBrowser = await TestBrowser.SignInAsync(client, optedOut.Id);
         var firstVisit = await localBrowser.SettledAccountAsync(queue);
-        Expect(firstVisit.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == "Saved Lookout" &&
-            firstVisit.QuerySelector("input[type=checkbox][name=FollowNicknameReputation][checked]") is not null &&
-            transport.Calls == initialCalls + 2, "An existing shortcut can be disconnected while choosing the initial nickname.");
+        Expect(firstVisit.QuerySelector(".account-reputation-profile") is null &&
+            firstVisit.QuerySelector("input[type=checkbox][name=FollowNicknameReputation]:not([checked])") is not null &&
+            transport.Calls == initialCalls + 1, "A private shortcut remains a bookmark until the member opts in.");
         await PostAccountFormAsync(localBrowser, "SaveNickname",
             [new("Nickname", "Local Lookout"), new("FollowNicknameReputation", "false")]);
         ExpectSettings(await localBrowser.PageAsync("/account"));
         store.SaveCommunityProfile(optedOut.Id, "Replacement Lookout");
         ExpectSettings(await localBrowser.PageAsync("/account"));
-        Expect(store.GetReputation(optedOut.Id).FollowedHandle is null && transport.Calls == initialCalls + 2,
-            "Unchecking the option disconnects the automatic source and replacing a bookmark cannot reconnect it.");
+        Expect(store.GetReputation(optedOut.Id) is { FollowedHandle: null, HasFollowDecision: true } &&
+            transport.Calls == initialCalls + 1,
+            "Saving the nickname with the option unchecked never opts in, even after a bookmark is updated.");
 
         foreach (var (email, alias) in new[]
         {
@@ -316,7 +351,7 @@ internal static partial class AccountChecks
             await PostAccountFormAsync(privateBrowser, "SaveNickname", [new("Nickname", alias)]);
             ExpectSettings(await privateBrowser.PageAsync("/account"));
             Expect(store.FindMember(privateAlias.Id)?.Nickname == alias &&
-                store.GetReputation(privateAlias.Id).FollowedHandle is null && transport.Calls == initialCalls + 2,
+                store.GetReputation(privateAlias.Id).FollowedHandle is null && transport.Calls == initialCalls + 1,
                 "An email-shaped nickname remains usable locally and never leaves for a forum lookup.");
         }
     }

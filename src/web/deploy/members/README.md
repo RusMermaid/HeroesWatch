@@ -19,7 +19,24 @@ log_parameter_max_length = 0
 log_parameter_max_length_on_error = 0
 ```
 
-On the production VPS, the Ubuntu PostgreSQL 16 package runs the named unit `postgresql@16-heroeswatch_members.service` as the `postgres` OS account. The member unit is enabled explicitly and the cluster has `start.conf` set to `manual`. Default cluster creation and the generic `postgresql.service` startup are disabled. The systemd tmpfiles rule creates the private socket directory on boot. Keep its data directory mode `0700`. Assign the socket directory to the cluster OS account and the dedicated group `heroeswatch-members-db`, with directory mode `2750`. Only the cluster OS account can replace the socket path. The website service and authorized migration operators connect through group permissions on the socket itself. Keep the cluster administrator connection separate from the application and migration connections. A minimal member `pg_hba.conf` can use `peer` for the local cluster administrator and `scram-sha-256` for the two service roles. Install the first line with your actual cluster administrator name and peer mapping.
+On Ubuntu, package upgrades stop the version's clusters before replacing the binaries and then start `postgresql.service`. Before changing an existing installation, keep protected copies of the member `start.conf` and website provider drop-in and record the units' current enablement. Set the active line of `/etc/postgresql/16/heroeswatch_members/start.conf` to `auto` so the package starts the dedicated member cluster again. Keep `create_main_cluster = false` in `/etc/postgresql-common/createcluster.conf` to prevent creation of a default cluster. Preserve existing catalog cluster settings.
+
+After setting the startup policy, reload systemd and inspect which clusters the package will start.
+
+```sh
+systemctl daemon-reload
+systemctl show postgresql.service --property=Wants --value
+```
+
+On the production VPS the expected cluster is `postgresql@16-heroeswatch_members.service` alone. Once the list matches, run `systemctl enable --now postgresql.service`. The named member unit can keep its existing boot enablement. The package start-policy check `invoke-rc.d --query postgresql start 16` returns exit status 104 when allowed.
+
+The member cluster runs under the `postgres` OS account. Keep its data directory mode `0700`. The rule in `/etc/tmpfiles.d/heroeswatch-members-db.conf` creates the private socket directory at boot with the fields below. The named cluster's `ExecStartPre=/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/heroeswatch-members-db.conf` also applies the rule before each start.
+
+```text
+d /run/heroeswatch-members-db 2750 postgres heroeswatch-members-db -
+```
+
+Only the cluster OS account can replace the socket path. The website and authorized migration operators connect through the socket's group permissions. Keep the cluster administrator connection separate from the application and migration connections. A minimal member `pg_hba.conf` can use `peer` for the local cluster administrator and `scram-sha-256` for the two service roles. Install the first line with your actual cluster administrator name and peer mapping.
 
 ```text
 local   all                   postgres                    peer
@@ -71,11 +88,11 @@ Store each Npgsql connection string in a private file owned by the effective ope
 Host=/run/heroeswatch-members-db;Port=55439;Database=heroeswatch_members;Username=heroeswatch_members_app;Password=<private SCRAM password>
 ```
 
-Keep `/etc/heroeswatch/members-app.connection` and `/etc/heroeswatch/members-migrator.connection` owned by root with mode `0600`. Systemd gives the website its app credential via `LoadCredential`. On this VPS, that copy has mode `0440`. The service's pre-start command installs a `0600` copy under a `0700` runtime directory owned by the service identity, so the application can verify file privacy. The runtime directory is removed when the service stops. Use the following drop-in for the website at cutover.
+Keep `/etc/heroeswatch/members-app.connection` and `/etc/heroeswatch/members-migrator.connection` owned by root with mode `0600`. Systemd gives the website its app credential via `LoadCredential`. On this VPS, that copy has mode `0440`. The service's pre-start command installs a `0600` copy under a `0700` runtime directory owned by the service identity, so the application can verify file privacy. The runtime directory is removed when the service stops. Use the following `/etc/systemd/system/heroeswatch.service.d/95-members-provider.conf` drop-in for the website at cutover. On an existing installation, replace the earlier `Requires=` in the file that sets it and run `systemctl daemon-reload`.
 
 ```ini
 [Unit]
-Requires=postgresql@16-heroeswatch_members.service
+Wants=postgresql@16-heroeswatch_members.service
 After=postgresql@16-heroeswatch_members.service
 
 [Service]
@@ -88,11 +105,43 @@ Environment=Accounts__Provider=PostgreSQL
 Environment=Accounts__PostgreSqlConnectionFile=/run/heroeswatch-member-credentials/members-app.connection
 ```
 
+The website's `Wants=` pulls in the member cluster at launch, and `After=` orders the website after the cluster startup. An upgrade can stop and start the database in separate steps while the website process keeps running. Member requests can fail until PostgreSQL accepts connections again. Starting the database leaves a deliberately stopped website down.
+
 Keep `Accounts__DataDirectory` pointed at the existing private account directory. It holds the ASP.NET Data Protection key ring under `keys/` and encrypted, short-lived sign-in handoffs under `handoffs/`. Keep the existing Google client, Resend setup and founder badge identity configuration. The PostgreSQL connection contains no Google or email-relay credentials. Provider links preserve the provider and stable subject. Neither Google passwords nor OAuth tokens are stored in the member database.
 
 Rehearse with a separate PostgreSQL cluster or an isolated database environment built exclusively for synthetic members. Use the same versioned SQL and account application with an isolated Data Protection key ring, private credentials, and loopback web and mail endpoints. Exercise the account flow, including code expiry, wrong-code limits, provider subject continuity, trusted email proof, duplicate rejection, public aliases and owner-only access. Use approved test identities for an interactive Google end-to-end check. Application fixtures test claim/linking behavior locally and do not prove a third-party Google exchange.
 
 The [rehearsal workflow](../../../../.github/workflows/member-database.yml) builds the website and transfer tool, creates an isolated cluster, exercises sign-in and compares the rollback database. An empty, stopped staging instance is also available on the VPS at `/srv/heroeswatch/staging/member-postgres`. Its local `cluster` wrapper supports `start`, `status`, `psql app`, `psql migrator`, and `stop`. Use synthetic data for staging rehearsals.
+
+### Verify member service recovery
+
+After a deployment or PostgreSQL package upgrade, run the service and socket checks on the VPS. The private socket is accessible to the cluster owner and its designated group. The loopback health route confirms that ASP.NET is responding.
+
+```sh
+systemctl is-active postgresql.service
+systemctl is-active postgresql@16-heroeswatch_members.service
+systemctl is-active heroeswatch.service
+runuser -u postgres -- pg_isready -h /run/heroeswatch-members-db -p 55439 -U postgres -d postgres
+curl --fail --silent --show-error --max-time 10 http://127.0.0.1:5080/healthz
+```
+
+From outside the VPS, fetch a known public profile. Expect HTTP 200. This request reads the member store through the deployed application.
+
+```sh
+curl --fail --silent --show-error --max-time 10 --output /dev/null \
+    --write-out 'Public member profile HTTP %{http_code}\n' https://heroeswatch.net/u/hero/Dj
+```
+
+Immediately afterwards, check the runtime database and role from the cluster administrator's session. The expected result is `t` for an application connection to the dedicated member database. This query reports only that boolean.
+
+```sh
+runuser -u postgres -- psql -XAt -v ON_ERROR_STOP=1 \
+    -h /run/heroeswatch-members-db -p 55439 -d postgres -c \
+    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname = 'heroeswatch_members' AND usename = 'heroeswatch_members_app');"
+```
+
+To roll back a service-policy change, restore the recorded startup settings, provider drop-in and unit enablement, then reload systemd. If the website was previously serving, start the named cluster and website and repeat the socket, public profile and runtime role checks. Database cutover and data rollback follow the procedures below.
 
 ## Cut over with writes paused
 

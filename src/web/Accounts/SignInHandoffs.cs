@@ -15,7 +15,8 @@ internal sealed class SignInHandoffs : IDisposable
 {
     internal const string Flow = "flow";
     internal const string Provider = "provider";
-    internal const string ProviderStart = "start";
+    internal const string ProviderStart = "start"; // In-flight references from the previous release.
+    private const string UsedGuest = "guest-used";
     private const int MaxFileBytes = 24 * 1024;
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
@@ -48,19 +49,38 @@ internal sealed class SignInHandoffs : IDisposable
     }
 
     internal string? Save<T>(string purpose, T value, DateTimeOffset expires, Claim? replacing = null) where T : class
+        => SaveRecord(purpose, value, expires, NewReference(expires), replacing);
+
+    internal static string NewReference(DateTimeOffset expires) =>
+        expires.UtcTicks.ToString("x16", CultureInfo.InvariantCulture) +
+        Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+
+    // Record only a provider-verified challenge. CreateNew rejects another ticket for the same nonce,
+    // even in another process. The marker contains no identity and expires with the original state.
+    internal bool MarkGuestCallback(string nonce, DateTimeOffset expires) =>
+        SaveRecord(UsedGuest, "verified", expires, nonce, null) is not null;
+
+    // Clear verified state on completion, reset or replacement. Retain the empty file until
+    // expiry so that replaying the same callback cannot revive it. Unverified starts have no file.
+    internal bool CloseGuestCallback(string nonce)
+    {
+        using var claim = Hold<string>(UsedGuest, nonce, out _);
+        return claim?.Consume() == true;
+    }
+
+    private string? SaveRecord<T>(string purpose, T value, DateTimeOffset expires, string reference,
+        Claim? replacing) where T : class
     {
         var now = clock.GetUtcNow();
         if (expires <= now || expires - now > SignInLifetime.Duration)
             return null;
-        var reference = expires.UtcTicks.ToString("x16", CultureInfo.InvariantCulture) +
-            Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         if (PathFor(purpose, reference) is not { } path)
             return null;
         var payload = Protector(path).Protect(JsonSerializer.SerializeToUtf8Bytes(value), expires);
         if (payload.Length > MaxFileBytes)
             return null;
 
-        var initial = purpose == ProviderStart;
+        var initial = purpose is ProviderStart or UsedGuest;
         var pool = initial ? starts : continuations;
         var capacity = initial ? startCapacity : continuationCapacity;
         lock (initial ? startGate : continuationGate)
@@ -116,7 +136,7 @@ internal sealed class SignInHandoffs : IDisposable
             value = ReadFile<T>(path, file);
             if (value is null)
                 return null;
-            var claim = new Claim(path, file);
+            var claim = new Claim(path, file, retainConsumed: purpose == UsedGuest);
             file = null;
             return claim;
         }
@@ -167,8 +187,10 @@ internal sealed class SignInHandoffs : IDisposable
     {
         if (PathFor(purpose, reference) is not { } path)
             return null;
-        if (File.Exists(path) || purpose == ProviderStart)
+        if (File.Exists(path))
             return path;
+        if (purpose is ProviderStart or UsedGuest)
+            return null;
         // A pre-upgrade reference stays valid for its original five-minute lifetime.
         return Path.Combine(directory, Path.GetFileName(path));
     }
@@ -180,7 +202,7 @@ internal sealed class SignInHandoffs : IDisposable
             ticks <= clock.GetUtcNow().UtcTicks)
             return null;
         var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(reference)));
-        return Path.Combine(purpose == ProviderStart ? starts : continuations, $"{reference[..16]}-{purpose}-{digest}.state");
+        return Path.Combine(purpose is ProviderStart or UsedGuest ? starts : continuations, $"{reference[..16]}-{purpose}-{digest}.state");
     }
 
     private ITimeLimitedDataProtector Protector(string path) =>
@@ -256,7 +278,7 @@ internal sealed class SignInHandoffs : IDisposable
 
     // An exclusive handle is also released by the OS on process termination. Until Consume,
     // the previous encrypted proof remains intact and can be retried after a failed send.
-    internal sealed class Claim(string path, FileStream lease) : IDisposable
+    internal sealed class Claim(string path, FileStream lease, bool retainConsumed) : IDisposable
     {
         private bool consumed;
         private bool slotUsed;
@@ -290,7 +312,7 @@ internal sealed class SignInHandoffs : IDisposable
                 return;
             disposed = true;
             lease.Dispose();
-            if (consumed || File.Exists(path + ".revoked"))
+            if ((consumed && !retainConsumed) || File.Exists(path + ".revoked"))
                 TryDelete(path);
         }
     }

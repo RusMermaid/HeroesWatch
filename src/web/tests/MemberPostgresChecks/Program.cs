@@ -23,6 +23,9 @@ internal static class Program
     internal const string PrivateForum = "Private Fixture Lookout";
     private const string PostCutoverNickname = "NorthernRunner";
     private const string RetiredNickname = "RetiredLighthouse";
+    private const string ExistingRosterEmail = "fixture-existing-roster@example.test";
+    private const string ExistingRosterSubject = "synthetic-existing-roster-subject";
+    private const string ExistingRosterHandle = "Existing Roster Captain";
 
     public static async Task Main(string[] args)
     {
@@ -44,6 +47,7 @@ internal static class Program
             var store = AccountStore.ForPostgreSql(args[1], connectionString, clock: clock, founderMemberId: state.FirstId);
             store.Initialize();
             VerifyPreserved(store, state);
+            CheckExistingRosterFollow(store);
             Check(store.ConsumeEmailChallenge(state.PendingToken, state.PendingCode) is not null,
                 "An unexpired email code remains usable on the new backend.");
             await GoogleSignInChecks.RunAsync(store, args[1], state, clock);
@@ -107,6 +111,9 @@ internal static class Program
         store.AwardReputation([new("fixture-award-001", FirstEmail, 50, "Synthetic award"),
             new("fixture-award-002", SecondEmail, -7, "Synthetic correction")]);
 
+        store.ImportCommunityRoster([new(ExistingRosterEmail, ExistingRosterHandle)]);
+        var existingRoster = SignIn(store, ExistingRosterSubject, ExistingRosterEmail);
+        store.SaveCommunityProfile(existingRoster.Id, "Unverified Roster Shortcut");
         var retired = SignIn(store, "synthetic-retired-subject", "retired@example.test");
         var retiredHandle = store.GetPublicProfileForMember(retired.Id)!.Handle;
         Check(store.SetNickname(retired.Id, RetiredNickname) == NicknameResult.Saved,
@@ -125,6 +132,7 @@ internal static class Program
             INSERT INTO member_statuses (member_id, status) VALUES ($first, 'Founder'), ($second, 'Founder');
             UPDATE member_security_notifications SET next_attempt_at = $hold WHERE member_id = $second;
             UPDATE email_issuance SET issued_at = issued_at - 86400 WHERE email = $secondEmail;
+            DELETE FROM member_forum_reputation WHERE member_id = $existingRoster;
             DELETE FROM external_logins WHERE member_id = $retired;
             DELETE FROM members WHERE id = $retired;
             INSERT INTO email_issuance (email, issued_at)
@@ -134,6 +142,7 @@ internal static class Program
         seed.Parameters.AddWithValue("$second", second.Id);
         seed.Parameters.AddWithValue("$secondEmail", second.Email);
         seed.Parameters.AddWithValue("$retired", retired.Id);
+        seed.Parameters.AddWithValue("$existingRoster", existingRoster.Id);
         seed.Parameters.AddWithValue("$hold", DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds());
         seed.ExecuteNonQuery();
         File.WriteAllText(statePath, JsonSerializer.Serialize(new FixtureState(first.Id, second.Id,
@@ -164,6 +173,20 @@ internal static class Program
               store.GetReputation(state.FirstId) is { LocalPoints: 50, Forum: { QualityPoints: -2, RedStars: 4 } } &&
               store.GetReputation(state.SecondId).LocalPoints == -7,
               "Verified readings, private shortcuts and historic ledger events survive independent of displayed scores.");
+    }
+
+    private static void CheckExistingRosterFollow(AccountStore store)
+    {
+        var existing = SignIn(store, ExistingRosterSubject, ExistingRosterEmail);
+        Check(store.GetReputation(existing.Id) is { FollowedHandle: null, HasFollowDecision: false } &&
+            store.GetDueVerifiedReputationFollows(32).Contains((existing.Id, ExistingRosterHandle)),
+            "A migrated roster consent without a follow decision is eligible for the verified worker.");
+        var lease = store.TryBeginReputationRefresh(existing.Id, ExistingRosterHandle, verifiedOnly: true)
+            ?? throw new InvalidOperationException("The worker should initialize the migrated roster follow.");
+        Check(lease.Handle == ExistingRosterHandle &&
+            store.TryBeginReputationRefresh(existing.Id, ExistingRosterHandle, verifiedOnly: true) is null,
+            "PostgreSQL initializes the verified handle once and leaves its private bookmark separate.");
+        store.FinishReputationRefresh(lease, new(ExistingRosterHandle, 4, 3, IsAuthenticated: true));
     }
 
     private static async Task VerifyRuntimeWritesAsync(AccountStore store, FixtureState state, string directory,

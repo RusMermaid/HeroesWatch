@@ -146,8 +146,14 @@ internal static class GoogleSignInChecks
         var background = OpenBrowser();
         await CompleteGoogleAsync(background, provider, QueueSubject, QueueEmail, verified: true, entry: "/login",
             handler: "Provider", expectedLocation: "/account");
+        await background.PageAsync("/account");
+        Check(forum.Calls == 0 && store.GetReputation(queueMember.Id) is { FollowedHandle: null, HasFollowDecision: false },
+            "PostgreSQL account settings never subscribe to or check a private bookmark on GET.");
         try
         {
+            var selected = await background.PostRazorAsync("/account", "FollowReputation", ("handle", HiddenSource));
+            Check(selected.Status == HttpStatusCode.Redirect,
+                "A private bookmark can be followed with an authenticated, antiforgery-protected POST.");
             var waiting = background.PageAsync("/account");
             await forum.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await waiting.WaitAsync(TimeSpan.FromSeconds(3));

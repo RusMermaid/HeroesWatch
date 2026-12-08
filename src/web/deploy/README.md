@@ -96,7 +96,7 @@ curl --fail http://127.0.0.1:5080/healthz
 nginx -t
 ```
 
-Publish a new portable Release build, copy it into a new release directory, update the `current` symlink, and restart only `heroeswatch.service`. Verify the health endpoint before treating deployment as complete. For application rollback, point `current` at the previous release and restart the service.
+Publish a new portable Release build, copy it into a new release directory, update the `current` symlink, and restart only `heroeswatch.service`. For application rollback, point `current` at the previous release and restart the service. Verify loopback health, the private PostgreSQL socket, the runtime database role and a public profile that reads the member database. [Member service recovery checks](members/README.md#verify-member-service-recovery)
 
 The first-install server backup is `/root/heroeswatch-setup/backups/20261101-initial`. It contains a consistent VPN database backup and the original certificate/service configuration. Keep backups and credentials on the server; do not copy them into this repository.
 

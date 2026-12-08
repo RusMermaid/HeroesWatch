@@ -23,6 +23,8 @@ public sealed partial class MemberSession : IDisposable
     internal const string NoticeKey = "HeroesWatch.AccountNotice";
     private const string SessionClaim = "hw:sid";
     private const string NonceProperty = "hw:flow";
+    private const string GuestProviderProperty = "hw:guest-provider";
+    private const string GuestPrefix = "g.";
     private const string OwnerProperty = "hw:owner";
     private const string SessionProperty = "hw:session";
     private readonly TimeProvider time;
@@ -125,19 +127,17 @@ public sealed partial class MemberSession : IDisposable
         }
         try
         {
-            var purpose = flow.Nonce is not null && flow.LinkGrant is null
-                ? SignInHandoffs.ProviderStart : SignInHandoffs.Flow;
-            var key = handoffs.Save(purpose, flow, expiry, admittedProvider ?? previous);
+            var key = handoffs.Save(SignInHandoffs.Flow, flow, expiry, admittedProvider ?? previous);
             if (key is null)
                 return null;
-            var reservation = new PreparedFlow(this, context, purpose, key, expiry, previous);
+            var reservation = new PreparedFlow(this, context, key, expiry, previous);
             previous = null; // The reservation now owns the old proof until delivery succeeds or fails.
             return reservation;
         }
         finally { previous?.Dispose(); }
     }
 
-    internal sealed class PreparedFlow(MemberSession session, HttpContext context, string purpose, string key,
+    internal sealed class PreparedFlow(MemberSession session, HttpContext context, string key,
         DateTimeOffset expiry, SignInHandoffs.Claim? previous) : IDisposable
     {
         private bool published;
@@ -150,8 +150,7 @@ public sealed partial class MemberSession : IDisposable
             var name = session.CookieName(context, "Flow");
             if (previous is null)
                 session.RemoveFlowReference(context.Request.Cookies[name]);
-            var reference = purpose == SignInHandoffs.ProviderStart ? "s." + key : key;
-            context.Response.Cookies.Append(name, reference, session.CookieSettings(context, remaining));
+            context.Response.Cookies.Append(name, key, session.CookieSettings(context, remaining));
             published = true;
             return true;
         }
@@ -159,15 +158,20 @@ public sealed partial class MemberSession : IDisposable
         public void Dispose()
         {
             if (!published)
-                session.handoffs.Remove(purpose, key);
+                session.handoffs.Remove(SignInHandoffs.Flow, key);
             previous?.Dispose();
         }
     }
 
     private void RemoveFlowReference(string? reference)
     {
-        var (purpose, key) = FlowKey(reference);
-        handoffs.Remove(purpose, key);
+        if (reference?.StartsWith(GuestPrefix, StringComparison.Ordinal) == true)
+            handoffs.CloseGuestCallback(reference[GuestPrefix.Length..]);
+        else
+        {
+            var (purpose, key) = FlowKey(reference);
+            handoffs.Remove(purpose, key);
+        }
     }
 
     internal void ClearFlow(HttpContext context)
@@ -178,15 +182,34 @@ public sealed partial class MemberSession : IDisposable
 
     internal bool ConsumeFlow(HttpContext context, AccountFlow flow)
     {
-        var (purpose, key) = FlowKey(flow.Reference);
-        if (handoffs.Read<AccountFlow>(purpose, key, consume: true) is null)
-            return false;
+        if (flow.Reference?.StartsWith(GuestPrefix, StringComparison.Ordinal) == true)
+        {
+            if (!handoffs.CloseGuestCallback(flow.Reference[GuestPrefix.Length..]))
+                return false;
+        }
+        else
+        {
+            var (purpose, key) = FlowKey(flow.Reference);
+            if (handoffs.Read<AccountFlow>(purpose, key, consume: true) is null)
+                return false;
+        }
         context.Response.Cookies.Delete(CookieName(context, "Flow"), CookieSettings(context, TimeSpan.Zero));
         return true;
     }
 
-    internal string? StoreExternal(ExternalIdentity identity, DateTimeOffset expires) =>
-        handoffs.Save(SignInHandoffs.Provider, identity, expires);
+    internal string? StoreExternal(HttpContext context, ExternalIdentity identity, AuthenticationProperties? properties)
+    {
+        if (MatchChallenge(context, identity, properties) is not { } flow ||
+            handoffs.Save(SignInHandoffs.Provider, identity, flow.ExpiresAt) is not { } reference)
+            return null;
+        if (flow.Reference?.StartsWith(GuestPrefix, StringComparison.Ordinal) == true &&
+            !handoffs.MarkGuestCallback(flow.Reference[GuestPrefix.Length..], flow.ExpiresAt))
+        {
+            handoffs.Remove(SignInHandoffs.Provider, reference);
+            return null;
+        }
+        return reference;
+    }
 
     internal SignInHandoffs.Claim? TakeExternal(string? reference, out ExternalIdentity? identity)
     {
@@ -208,7 +231,6 @@ public sealed partial class MemberSession : IDisposable
     internal IActionResult ChallengeProvider(HttpContext context, ExternalProvider provider, bool link,
         string? grant = null, DateTimeOffset? proofDeadline = null)
     {
-        var nonce = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         var issued = DateTimeOffset.FromUnixTimeSeconds(time.GetUtcNow().ToUnixTimeSeconds());
         var expiry = issued + SignInLifetime.Duration;
         if (link)
@@ -227,24 +249,50 @@ public sealed partial class MemberSession : IDisposable
             ExpiresUtc = expiry,
             AllowRefresh = false
         };
-        properties.Items[NonceProperty] = nonce;
+        var previous = ReadFlow(context);
         if (link)
         {
+            var nonce = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+            properties.Items[NonceProperty] = nonce;
             properties.Items[OwnerProperty] = MemberId(context.User);
             properties.Items[SessionProperty] = context.User.FindFirstValue(SessionClaim);
+            if (!SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme, LinkGrant: grant), expiry, previous))
+                return new LocalRedirectResult("/account?status=provider-error");
         }
-        var previous = ReadFlow(context);
-        if (!SaveFlow(context, new AccountFlow(Nonce: nonce, Provider: provider.Scheme, LinkGrant: link ? grant : null), expiry, previous))
-            return new LocalRedirectResult(link ? "/account?status=provider-error" : "/login?error=external");
+        else
+        {
+            // Both providers protect these properties in OAuth state. The host-only cookie binds
+            // the latest challenge to this browser without reserving any private handoff capacity.
+            if (previous is not null && !ConsumeFlow(context, previous))
+                return new LocalRedirectResult("/login?error=external");
+            if (previous is null)
+                RemoveFlowReference(context.Request.Cookies[CookieName(context, "Flow")]);
+            var reference = GuestPrefix + SignInHandoffs.NewReference(expiry);
+            properties.Items[NonceProperty] = reference;
+            properties.Items[GuestProviderProperty] = provider.Scheme;
+            context.Response.Cookies.Append(CookieName(context, "Flow"), reference,
+                CookieSettings(context, expiry - time.GetUtcNow()));
+        }
         if (previous?.Token is { } token)
             store.CancelEmailChallenge(token);
         return new ChallengeResult(provider.Scheme, properties);
     }
 
-    internal static bool MatchesChallenge(AccountFlow? flow, ExternalIdentity identity, AuthenticationProperties properties)
+    internal AccountFlow? MatchChallenge(HttpContext context, ExternalIdentity identity, AuthenticationProperties? properties)
     {
-        return flow is { Nonce: not null } && flow.Provider == identity.Provider &&
-               properties.Items.TryGetValue(NonceProperty, out var nonce) && flow.Nonce == nonce;
+        if (!SignInLifetime.IsCurrent(properties, time.GetUtcNow()) ||
+            !properties!.Items.TryGetValue(NonceProperty, out var nonce) || string.IsNullOrEmpty(nonce))
+            return null;
+        if (properties.Items.TryGetValue(GuestProviderProperty, out var provider))
+        {
+            if (IsLink(properties) || provider != identity.Provider || !nonce.StartsWith(GuestPrefix, StringComparison.Ordinal) ||
+                context.Request.Cookies[CookieName(context, "Flow")] != nonce)
+                return null;
+            return new AccountFlow(Nonce: nonce, Provider: provider) { Reference = nonce, ExpiresAt = properties.ExpiresUtc!.Value };
+        }
+        // Verified linking and pre-upgrade challenges still use their existing single-use files.
+        var flow = ReadFlow(context);
+        return flow?.Nonce == nonce && flow.Provider == identity.Provider ? flow : null;
     }
 
     internal static bool IsLink(AuthenticationProperties properties) => properties.Items.ContainsKey(OwnerProperty);
