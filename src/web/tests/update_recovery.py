@@ -35,8 +35,8 @@ NGINX_UPSTREAM = "http://127.0.0.1:18081"
 PROFILE = NGINX_UPSTREAM + "/u/hero/Dj"
 
 
-def state(active="active", enabled="enabled", job="", can_start=True):
-    return recovery.UnitState(active, "loaded", enabled, job, can_start)
+def state(active="active", enabled="enabled", job="", can_start=True, sub_state=""):
+    return recovery.UnitState(active, "loaded", enabled, job, can_start, sub_state)
 
 
 class AptHook(unittest.TestCase):
@@ -230,6 +230,30 @@ class UpdateRecovery(unittest.TestCase):
         self.states[WEB] = state("inactive")
         recovery.restore(NEXT_INVOCATION)
         self.assertEqual(self.started, [])
+
+    def test_native_database_restart_backoff_allows_only_previously_serving_site(self):
+        # An inactive/dead cluster is recoverable if it was serving before apt.
+        # A cluster deliberately stopped before the snapshot must stay stopped.
+        cases = (
+            ("active", "activating", "auto-restart", False, [WEB]),
+            ("active", "activating", "auto-restart-queued", False, [WEB]),
+            ("active", "activating", "start-pre", False, []),
+            ("active", "activating", "auto-restart", True, []),
+            ("inactive", "inactive", "dead", False, []),
+        )
+        for initial, active, sub_state, held, expected in cases:
+            with self.subTest(initial=initial, active=active, sub_state=sub_state, held=held):
+                self.started.clear()
+                recovery.MEMBER_PAUSE.unlink(missing_ok=True)
+                self.states[CLUSTER] = state(initial)
+                self.states[WEB] = state()
+                recovery.snapshot(INVOCATION)
+                self.states[CLUSTER] = state(active, sub_state=sub_state)
+                self.states[WEB] = state("inactive")
+                if held:
+                    recovery.MEMBER_PAUSE.touch()
+                recovery.restore(INVOCATION)
+                self.assertEqual(self.started, expected)
 
     def test_site_queues_behind_slow_previously_serving_cluster(self):
         recovery.snapshot(INVOCATION)

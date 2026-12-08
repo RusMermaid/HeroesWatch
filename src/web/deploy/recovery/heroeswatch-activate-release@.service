@@ -1,5 +1,6 @@
 [Unit]
 Description=Activate approved HeroesWatch website release %i
+Before=apt-daily-upgrade.service
 
 [Service]
 Type=oneshot

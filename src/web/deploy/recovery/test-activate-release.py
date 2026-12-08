@@ -60,12 +60,18 @@ class ReleaseActivationChecks(unittest.TestCase):
         (self.proc / "42").mkdir(parents=True)
         self.hold = Path(temporary.name) / "hold"
         self.apt_state = "inactive"
+        self.manager_state = "running"
+        self.dependency_state = "active"
+        self.website_job = ""
+        self.website_result = "success"
+        self.deferred_recovery = False
         self.guard_state = "active"
         self.proxy_available = True
         self.drop_proxy_after_restart = False
         self.bad_revision = None
         self.profile_redirect = None
         self.fail_candidate_start = False
+        self.fail_fallback_start = False
         self.interrupt_candidate = False
         self.restart_count = 0
         self.running = self.install(self.previous)
@@ -113,13 +119,15 @@ class ReleaseActivationChecks(unittest.TestCase):
         if command != self.script["SYSTEMCTL"]:
             return self.real_run(command, *args, timeout=timeout)
         if args[0] == "is-system-running":
-            return subprocess.CompletedProcess(args, 0, "running\n")
+            return subprocess.CompletedProcess(args, 0, self.manager_state + "\n")
         if args[0] == "show":
-            unit = args[1]
+            unit = args[-1]
             if unit == self.script["APT"]:
                 result = {"ActiveState": self.apt_state}
             elif unit == self.script["BOOT_GUARD"]:
                 result = {"ActiveState": self.guard_state}
+            elif unit == "test-database.service":
+                result = {"LoadState": "loaded", "ActiveState": self.dependency_state, "Job": ""}
             else:
                 self.assertEqual(unit, self.script["WEB"])
                 result = {
@@ -133,21 +141,35 @@ class ReleaseActivationChecks(unittest.TestCase):
                     "RootImage": "",
                     "WorkingDirectory": self.base / "current",
                     "ExecStart": f"argv[]=/usr/bin/dotnet {self.base / 'current' / self.script['DLL']} ;",
-                    "ActiveState": "active" if self.running else "inactive",
+                    "ActiveState": ("active" if self.running else
+                                    ("failed" if self.website_result == "exit-code" else "inactive")),
                     "SubState": "running" if self.running else "dead",
                     "MainPID": "42" if self.running else "0",
-                    "Job": "",
+                    "Job": self.website_job,
+                    "Result": self.website_result,
+                    "Wants": "test-database.service",
                 }
             return subprocess.CompletedProcess(args, 0, "\n".join(f"{key}={value}" for key, value in result.items()))
 
-        self.assertEqual(args, ("--no-block", "--job-mode=ignore-dependencies", "restart", self.script["WEB"]))
+        self.assertEqual(args[:2], ("--no-block", "--job-mode=fail"))
+        if args[2:] == ("start", self.script["RECONCILE"]):
+            self.deferred_recovery = True
+            return subprocess.CompletedProcess(args, 0, "")
+        self.assertIn(args[2], ("restart", "try-restart", "start"))
+        self.assertEqual(args[3], self.script["WEB"])
+        self.assertEqual(self.dependency_state, "active")
+        if args[2] == "try-restart" and not self.running:
+            return subprocess.CompletedProcess(args, 0, "")
         self.restart_count += 1
         self.running = self.script["current_target"]()
+        self.website_result = "success"
         cwd = self.proc / "42" / "cwd"
         cwd.unlink()
         cwd.symlink_to(self.running)
-        if self.fail_candidate_start and self.running == self.new_release:
+        if ((self.fail_candidate_start and self.running == self.new_release)
+                or (self.fail_fallback_start and self.running.name == self.previous[:12])):
             self.running = None
+            self.website_result = "exit-code"
         if self.drop_proxy_after_restart:
             self.proxy_available = False
         if self.interrupt_candidate and self.running == self.new_release:
@@ -271,6 +293,69 @@ class ReleaseActivationChecks(unittest.TestCase):
             self.profile_redirect = target
             with self.assertRaisesRegex(self.script["ReleaseError"], "failed its baseline readiness"):
                 self.activate()
+        self.assert_release(self.previous, pending=False, restarts=0)
+
+    def interrupt_during_apt(self):
+        self.interrupt_candidate = True
+        with self.assertRaises(Interrupted):
+            self.activate()
+        self.apt_state = "activating"
+        self.script["main"](["--recover", self.candidate])
+        self.assertTrue(self.deferred_recovery)
+        self.assert_release(self.previous, pending=True, restarts=1)
+        self.assertEqual(self.running, self.new_release)
+        self.apt_state = "inactive"
+
+    def test_reconciles_the_serving_candidate_after_apt(self):
+        self.interrupt_during_apt()
+        self.script["main"](["--reconcile"])
+        self.assert_release(self.previous, pending=False, restarts=2)
+        self.assertEqual(self.running.name, self.previous[:12])
+
+    def test_apt_reconciliation_respects_stop_and_hold(self):
+        self.interrupt_during_apt()
+        self.hold.touch()
+        with self.assertRaisesRegex(self.script["ReleaseError"], "restart deferred"):
+            self.script["main"](["--reconcile"])
+        self.assert_release(self.previous, pending=True, restarts=1)
+        self.hold.unlink()
+        self.running = None
+        self.script["main"](["--reconcile"])
+        self.assert_release(self.previous, pending=False, restarts=1)
+        self.assertIsNone(self.running)
+
+    def test_apt_reconciliation_starts_fallback_when_candidate_failed(self):
+        self.interrupt_during_apt()
+        self.running = None
+        self.website_result = "exit-code"
+        self.script["main"](["--reconcile"])
+        self.assert_release(self.previous, pending=False, restarts=2)
+        self.assertEqual(self.running.name, self.previous[:12])
+
+    def test_apt_reconciliation_retains_the_journal_when_fallback_fails(self):
+        self.interrupt_during_apt()
+        self.running = None
+        self.website_result = "exit-code"
+        self.fail_fallback_start = True
+        with self.assertRaisesRegex(self.script["ReleaseError"], "did not pass startup or readiness"):
+            self.script["main"](["--reconcile"])
+        self.assert_release(self.previous, pending=True, restarts=2)
+
+    def test_apt_reconciliation_does_not_replace_a_pending_stop_job(self):
+        self.interrupt_during_apt()
+        self.website_job = "1234"
+        with self.assertRaisesRegex(self.script["ReleaseError"], "job did not settle"):
+            self.script["main"](["--reconcile"])
+        self.assert_release(self.previous, pending=True, restarts=1)
+
+    def test_shutdown_or_stopped_dependency_blocks_activation(self):
+        self.manager_state = "stopping"
+        with self.assertRaisesRegex(self.script["ReleaseError"], "shutdown is active"):
+            self.activate()
+        self.manager_state = "running"
+        self.dependency_state = "inactive"
+        with self.assertRaisesRegex(self.script["ReleaseError"], "requires available dependencies"):
+            self.activate()
         self.assert_release(self.previous, pending=False, restarts=0)
 
     def test_nginx_only_failure_is_reported_without_another_restart(self):

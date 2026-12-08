@@ -49,6 +49,7 @@ class UnitState:
     unit_file_state: str
     job: str
     can_start: bool
+    sub_state: str = ""
 
     @property
     def enabled(self):
@@ -77,7 +78,7 @@ def run_command(*args, timeout=3):
 def unit_states():
     query = run_command(
         SYSTEMCTL, "--no-pager", "show", "--all",
-        "--property=Id,ActiveState,LoadState,UnitFileState,Job,CanStart,RefuseManualStart",
+        "--property=Id,ActiveState,SubState,LoadState,UnitFileState,Job,CanStart,RefuseManualStart",
         *UNITS,
     )
     if query is None or query.returncode:
@@ -93,6 +94,7 @@ def unit_states():
             properties["ActiveState"], properties["LoadState"], properties["UnitFileState"],
             properties["Job"],
             properties["CanStart"] == "yes" and properties["RefuseManualStart"] == "no",
+            properties["SubState"],
         )
     return states
 
@@ -362,8 +364,14 @@ def cluster_can_serve(expected, states):
         return False
     if cluster.available:
         return True
-    if not cluster.job or cluster.active_state == "deactivating":
+    if cluster.active_state == "deactivating":
         return False
+    if not cluster.job:
+        # A native Restart= backoff can be pending before systemd exposes a start job.
+        return (
+            cluster.active_state == "activating" and cluster.can_start
+            and cluster.sub_state in ("auto-restart", "auto-restart-queued")
+        )
     # Confirm a start job, including one already queued by a package script.
     jobs = run_command(SYSTEMCTL, "--no-pager", "--no-legend", "list-jobs", POSTGRES_CLUSTER)
     if jobs is not None and jobs.returncode == 0 and jobs.stdout.strip():

@@ -19,7 +19,7 @@ for unit in nginx postgresql@16-heroeswatch_members; do
 done
 install -D -o root -g root -m 0644 "$files/apt-daily-upgrade.conf" /etc/systemd/system/apt-daily-upgrade.service.d/90-heroeswatch-recovery.conf
 install -D -o root -g root -m 0644 "$files/website-release-condition.conf" /etc/systemd/system/heroeswatch.service.d/91-heroeswatch-release-condition.conf
-for unit in heroeswatch-activate-release@.service heroeswatch-restore-release.service; do
+for unit in heroeswatch-activate-release@.service heroeswatch-restore-release.service heroeswatch-reconcile-release.service; do
     install -o root -g root -m 0644 "$files/$unit" "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
@@ -51,4 +51,4 @@ journalctl -u "heroeswatch-activate-release@${release_commit}.service" -n 20 --n
 
 Systemd owns the activation even if the operator's SSH connection closes. When the new application fails its local startup or member-readiness checks, the helper selects the previous release, restarts the website and checks it again. An nginx-only failure is reported separately so a working application keeps serving. The member database, Data Protection keys and VPN state stay outside the application release directories.
 
-A protected pending record lets the service restore the prior release after an interrupted activation. At boot the restore service runs before the website. If the guard finds an unresolved release at boot, it blocks website startup until it recovers the previous release. If recovery fails, inspect the restore service's journal, repair the previous release and run `systemctl restart heroeswatch-restore-release.service`, then `systemctl start heroeswatch.service`. Keep both release directories until recovery is verified.
+A protected pending record lets the service restore the prior release after an interrupted activation. If Ubuntu is already updating when rollback begins, systemd can finish reconciling the serving process after the package transaction ends. At boot the restore service runs before the website. If the guard finds an unresolved release at boot, it blocks website startup until it recovers the previous release. If recovery fails, inspect the restore service's journal, repair the previous release and run `systemctl restart heroeswatch-restore-release.service`, then `systemctl start heroeswatch.service`. Keep both release directories until recovery is verified.

@@ -19,6 +19,7 @@ MAINTENANCE = (
 )
 WEB = "heroeswatch.service"
 BOOT_GUARD = "heroeswatch-restore-release.service"
+RECONCILE = "heroeswatch-reconcile-release.service"
 APT = "apt-daily-upgrade.service"
 DLL = "HeroesWatch.Web.dll"
 WEB_URL = "http://127.0.0.1:5080"
@@ -133,7 +134,7 @@ def run(*arguments, timeout=5):
 
 
 def unit_properties(unit, *properties):
-    result = run(SYSTEMCTL, "show", unit, f"--property={','.join(properties)}")
+    result = run(SYSTEMCTL, "show", f"--property={','.join(properties)}", "--", unit)
     if result.returncode:
         raise ReleaseError(f"Could not check the effective state of {unit}.")
     return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
@@ -162,8 +163,13 @@ def require_managed_service():
         raise ReleaseError("The effective website service does not use the managed release and state paths.")
 
 
-def running_from(path):
-    service = unit_properties(WEB, "ActiveState", "SubState", "MainPID", "Job")
+def web_state():
+    return unit_properties(WEB, "ActiveState", "SubState", "MainPID", "Job", "Result")
+
+
+def running_from(path, service=None):
+    if service is None:
+        service = web_state()
     pid = service.get("MainPID", "")
     if (service.get("ActiveState") != "active" or service.get("SubState") != "running"
             or service.get("Job") != "" or not pid.isdecimal() or pid == "0"):
@@ -210,17 +216,74 @@ def ready(path):
     return running_from(path) and route_ready(WEB_URL, "/healthz") and route_ready(WEB_URL, PROFILE)
 
 
-def restart_web_and_wait(path):
-    # Database and proxy are independently managed. Queue a restart of the web unit only.
-    result = run(SYSTEMCTL, "--no-block", "--job-mode=ignore-dependencies", "restart", WEB)
+def service_jobs_allowed():
+    return not maintenance_active() and run(SYSTEMCTL, "is-system-running").stdout.strip() in (
+        "running", "degraded", "starting",
+    )
+
+
+def web_dependencies_ready():
+    service = unit_properties(WEB, "Wants", "Requires", "BindsTo", "Requisite")
+    required = set(service.get("Requires", "").split())
+    required.update(service.get("BindsTo", "").split(), service.get("Requisite", "").split())
+    for dependency in sorted(required.union(service.get("Wants", "").split())):
+        state = unit_properties(dependency, "LoadState", "ActiveState", "Job")
+        # systemd can add optional dependencies such as tmp.mount even when absent.
+        if state.get("LoadState") == "not-found" and dependency not in required:
+            continue
+        if state.get("ActiveState") != "active" or state.get("Job") != "":
+            print(f"Website dependency {dependency} is inactive or changing state.", flush=True)
+            return False
+    return True
+
+
+def run_website_job_and_wait(path, operation):
+    if not service_jobs_allowed() or web_state().get("Job") != "" or not web_dependencies_ready():
+        return False
+    # Keep the normal dependency order and let an already queued stop take priority.
+    result = run(SYSTEMCTL, "--no-block", "--job-mode=fail", operation, WEB)
     if result.returncode:
         return False
     deadline = time.monotonic() + READY_TIMEOUT
     while time.monotonic() < deadline:
         if ready(path):
             return True
+        if not service_jobs_allowed():
+            return False
         time.sleep(1)
     return False
+
+
+def wait_for_web_job():
+    deadline = time.monotonic() + READY_TIMEOUT
+    while time.monotonic() < deadline:
+        state = web_state()
+        if state.get("Job") == "" and state.get("ActiveState") not in ("activating", "deactivating", "reloading"):
+            return state
+        time.sleep(0.5)
+    raise ReleaseError("The website job did not settle during recovery.")
+
+
+def reconcile_web(fallback, candidate):
+    state = wait_for_web_job()
+    if state.get("ActiveState") == "inactive" and state.get("Result") == "success":
+        return False
+    if state.get("ActiveState") in ("inactive", "failed"):
+        if not run_website_job_and_wait(fallback, "start"):
+            raise ReleaseError("The restored release did not pass startup or readiness checks after unattended apt.")
+        return True
+    if running_from(fallback, state):
+        if not ready(fallback):
+            raise ReleaseError("The restored release is running but failed its readiness checks.")
+        return True
+    if not running_from(candidate, state):
+        raise ReleaseError("The active website process does not match either managed release.")
+    if not run_website_job_and_wait(fallback, "try-restart"):
+        state = wait_for_web_job()
+        if state.get("ActiveState") == "inactive" and state.get("Result") == "success":
+            return False
+        raise ReleaseError("The restored release did not pass website and member readiness.")
+    return True
 
 
 def remove_temporary_paths():
@@ -228,7 +291,7 @@ def remove_temporary_paths():
         temporary.unlink(missing_ok=True)
 
 
-def recover(expected=None, *, before_start=False, during_activation=False):
+def recover(expected=None, *, before_start=False, during_activation=False, reconcile=False):
     pending = pending_path()
     if not os.path.lexists(pending):
         remove_temporary_paths()
@@ -242,7 +305,8 @@ def recover(expected=None, *, before_start=False, during_activation=False):
     if expected is not None and expected != candidate:
         return
     fallback = release_path(previous)
-    if current_target() not in (fallback, release_path(candidate)):
+    rejected = release_path(candidate)
+    if current_target() not in (fallback, rejected):
         raise ReleaseError("Current release changed outside the interrupted activation. Inspect it before recovery.")
     validate_release(fallback, previous)
     select_release(fallback)
@@ -252,14 +316,30 @@ def recover(expected=None, *, before_start=False, during_activation=False):
         print(f"Restored previous release {previous} before website startup.", flush=True)
         return
 
-    if maintenance_active() or run(SYSTEMCTL, "is-system-running").stdout.strip() not in (
-            "running", "degraded", "starting"):
+    if not service_jobs_allowed():
         raise ReleaseError(f"Restored {previous}; website restart deferred while maintenance or shutdown is active.")
     if not during_activation and not apt_inactive():
-        raise ReleaseError(f"Restored {previous}; website restart deferred while unattended apt is active.")
+        if reconcile:
+            raise ReleaseError("Unattended apt is still active after the ordered recovery job.")
+        result = run(SYSTEMCTL, "--no-block", "--job-mode=fail", "start", RECONCILE)
+        if result.returncode:
+            raise ReleaseError(f"Restored {previous}; could not queue website recovery after unattended apt.")
+        print(f"Restored {previous}; queued website recovery after unattended apt.", flush=True)
+        return
     require_managed_service()
-    if not ready(fallback) and not restart_web_and_wait(fallback):
-        raise ReleaseError(f"Restored {previous}; fallback did not pass website and member readiness.")
+    if reconcile:
+        if not reconcile_web(fallback, rejected):
+            clear_pending()
+            print(f"Restored {previous} and left the stopped website stopped.", flush=True)
+            return
+    elif not ready(fallback):
+        state = wait_for_web_job()
+        if state.get("ActiveState") == "inactive" and state.get("Result") == "success":
+            clear_pending()
+            print(f"Restored {previous} and left the stopped website stopped.", flush=True)
+            return
+        if not ready(fallback) and not run_website_job_and_wait(fallback, "restart"):
+            raise ReleaseError(f"Restored {previous}; fallback did not pass website and member readiness.")
     clear_pending()
     print(f"Restored and verified previous release {previous}.", flush=True)
     if not route_ready(PROXY_URL, PROFILE):
@@ -267,8 +347,8 @@ def recover(expected=None, *, before_start=False, during_activation=False):
 
 
 def activate(revision):
-    if maintenance_active():
-        raise ReleaseError("A website or shared-host maintenance hold is active.")
+    if not service_jobs_allowed():
+        raise ReleaseError("A website or shared-host maintenance hold or shutdown is active.")
     if unit_properties(BOOT_GUARD, "ActiveState").get("ActiveState") != "active":
         raise ReleaseError("The website boot recovery guard is not active.")
     if not apt_inactive():
@@ -285,12 +365,12 @@ def activate(revision):
     if candidate == fallback:
         print(f"Release {revision} is already active and ready.", flush=True)
         return
-    if maintenance_active():
-        raise ReleaseError("A website or shared-host maintenance hold is active.")
+    if not service_jobs_allowed() or not web_dependencies_ready():
+        raise ReleaseError("Website activation requires available dependencies and an idle maintenance state.")
     write_pending(previous, revision)
     try:
         select_release(candidate)
-        if not restart_web_and_wait(candidate):
+        if not run_website_job_and_wait(candidate, "try-restart"):
             raise ReleaseError(f"Release {revision} failed website or member readiness.")
     except (OSError, subprocess.TimeoutExpired, ReleaseError):
         recover(revision, during_activation=True)
@@ -321,7 +401,8 @@ def locked_action(action, revision):
         if action == "activate":
             activate(revision)
         else:
-            recover(revision, before_start=action == "--recover-before-start")
+            recover(revision, before_start=action == "--recover-before-start",
+                    reconcile=action == "--reconcile")
 
 
 def main(argv):
@@ -332,10 +413,10 @@ def main(argv):
             locked_action("activate", revision)
         case ["--recover", revision] if SHA.fullmatch(revision):
             locked_action("--recover", revision)
-        case ["--recover-before-start"]:
-            locked_action("--recover-before-start", None)
+        case ["--recover-before-start" | "--reconcile" as action]:
+            locked_action(action, None)
         case _:
-            raise ReleaseError("Usage: activate-release SHA | --recover SHA | --recover-before-start")
+            raise ReleaseError("Usage: activate-release SHA | --recover SHA | --recover-before-start | --reconcile")
 
 
 if __name__ == "__main__":

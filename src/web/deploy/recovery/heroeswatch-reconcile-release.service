@@ -1,0 +1,9 @@
+[Unit]
+Description=Finish an interrupted HeroesWatch website rollback after unattended updates
+After=apt-daily-upgrade.service
+ConditionPathExists=/opt/heroeswatch/.activation.pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/heroeswatch-activate-release --reconcile
+TimeoutStartSec=110s
