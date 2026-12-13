@@ -1,0 +1,202 @@
+"""Rootless loopback checks for the Ubuntu nginx site, using a synthetic origin."""
+
+import http.client
+import re
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+WEB = Path(__file__).resolve().parents[1]
+LOCAL = "127.0.0.1"
+MARKER = "synthetic-private-value"
+
+
+class Origin(BaseHTTPRequestHandler):
+    admitted = threading.Semaphore(0)
+    release = threading.Event()
+
+    def do_GET(self):
+        if self.path == "/account?hold":
+            self.admitted.release()
+            self.release.wait(10)
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        forwarded = self.headers.get("X-Forwarded-For") == LOCAL and self.headers.get("X-Forwarded-Proto") == "https"
+        unsolicited = any(header in self.headers for header in ("Forwarded", "X-Real-IP", "X-Forwarded-Host"))
+        if self.path == "/origin-busy":
+            self.send_response(429)
+            self.send_header("Retry-After", "7")
+        else:
+            self.send_response(200 if forwarded and not unsolicited else 400)
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(self.path.encode())
+
+    do_HEAD = do_POST = do_PUT = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+@contextmanager
+def nginx(directory, origin):
+    # Reserve distinct ephemeral loopback ports while adapting only the deployment paths.
+    with socket.socket() as http, socket.socket() as site:
+        http.bind((LOCAL, 0))
+        site.bind((LOCAL, 0))
+        clear, edge = http.getsockname()[1], site.getsockname()[1]
+        config = (WEB / "deploy/nginx.conf").read_text()
+        config = config.replace("listen [::]:80 default_server;", "")
+        config = config.replace("listen 80 ", f"listen {LOCAL}:{clear} ")
+        config = config.replace(f"{LOCAL}:18081", f"{LOCAL}:{edge}")
+        config = config.replace(f"{LOCAL}:5080", f"{LOCAL}:{origin}")
+        config = config.replace("/var/log/nginx/heroeswatch", str(directory))
+        config = config.replace("/var/lib/heroeswatch-acme", str(directory))
+        assert set(re.findall(r"\blisten\s+(\S+?)[;\s]", config)) == {f"{LOCAL}:{clear}", f"{LOCAL}:{edge}"}
+        assert re.findall(r"\bproxy_pass\s+(\S+);", config) == [f"http://{LOCAL}:{origin}"]
+        (directory / "nginx.conf").write_text("""
+            daemon off;
+            master_process off;
+            pid nginx.pid;
+            error_log stderr crit;
+            events { worker_connections 256; }
+            http {
+                access_log off;
+                client_body_temp_path body;
+                proxy_temp_path proxy;
+                fastcgi_temp_path fastcgi;
+                scgi_temp_path scgi;
+                uwsgi_temp_path uwsgi;
+        """ + config + "\n}\n")
+        command = ["nginx", "-p", f"{directory}/", "-e", "stderr", "-c", "nginx.conf"]
+        subprocess.run(command + ["-t"], check=True)
+    with subprocess.Popen(command) as process:
+        try:
+            for _ in range(100):
+                if process.poll() is not None:
+                    raise RuntimeError("nginx exited during startup")
+                try:
+                    socket.create_connection((LOCAL, edge), timeout=1).close()
+                    break
+                except ConnectionRefusedError:
+                    time.sleep(0.02)
+            else:
+                raise TimeoutError("nginx did not start")
+            yield clear, edge
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+
+
+def check_policy(headers):
+    policy = headers["Content-Security-Policy"]
+    assert {rule.strip() for rule in policy.split(";")} == {
+        "default-src 'self'", "base-uri 'self'", "object-src 'none'", "script-src 'self'",
+        "style-src 'self'", "frame-ancestors 'self'", "frame-src https://www.youtube-nocookie.com",
+    }, policy
+    assert headers["Content-Security-Policy-Report-Only"] == (
+        "form-action 'self' https://accounts.google.com https://oauth.yandex.com"
+    )
+
+
+def check(directory, clear, edge):
+    def request(path, method="GET", body=None, *, port=edge, host="heroeswatch.net", status=200):
+        headers = {"Host": host, "Referer": MARKER, "Forwarded": MARKER, "X-Forwarded-For": MARKER,
+                   "X-Real-IP": MARKER, "X-Forwarded-Host": MARKER, "Content-Type": "application/x-www-form-urlencoded"}
+        conn = http.client.HTTPConnection(LOCAL, port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            response = conn.getresponse()
+            data = response.read()
+            if status is not None:
+                assert response.status == status, (path, response.status, status)
+            if port == edge and response.status == 200 and method != "HEAD":
+                assert data == path.encode()
+            return response
+        finally:
+            conn.close()
+
+    challenge = "/.well-known/acme-challenge/sample"
+    (directory / challenge[1:]).parent.mkdir(parents=True)
+    (directory / challenge[1:]).write_text("test")
+    request(challenge, port=clear, host="159.198.39.12")
+    legacy = "/?game=olden-era"
+    for options in ({"port": clear}, {"host": "www.heroeswatch.net"}):
+        redirect = request(legacy, status=308, **options)
+        assert redirect.headers["Location"] == "https://heroeswatch.net" + legacy
+    request("/", host="unknown.invalid", status=404)
+    check_policy(request(legacy).headers)
+    request("/healthz", "HEAD")
+    request(f"/u/hero/{MARKER}")
+    request("/account?handler=SaveCommunityProfile", "POST", b"url=" + b"a" * 512)
+    request("/login", "POST", b"x" * 16384)
+    request("/login", "POST", b"x" * 16385, status=413)
+    assert request("/login", "PUT", status=405).headers["Allow"] == "GET, HEAD, POST"
+    assert request("/", "POST", status=405).headers["Allow"] == "GET, HEAD"
+
+    public = WEB / "wwwroot"
+    assets = ["/" + path.relative_to(public).as_posix() for path in public.rglob("*") if path.is_file()]
+    with ThreadPoolExecutor(6) as pool:
+        for response in pool.map(request, assets):
+            assert response.headers["Cache-Control"] == "public, max-age=3600"
+
+    origin_busy = request("/origin-busy", status=429).headers
+    check_policy(origin_busy)
+    assert origin_busy.get_all("Retry-After") == ["7"] and origin_busy["Cache-Control"] == "private, no-store"
+
+    # Hold a full class open and verify the next request fails without queuing.
+    with ThreadPoolExecutor(12) as pool:
+        held = [pool.submit(request, "/account?hold") for _ in range(12)]
+        try:
+            for _ in held:
+                assert Origin.admitted.acquire(timeout=3)
+            busy = request("/account", status=429).headers
+            check_policy(busy)
+            assert busy["Retry-After"] == "2" and busy["Cache-Control"] == "private, no-store"
+            assert busy["Referrer-Policy"] == "no-referrer"
+            request("/account?handler=Logout", "POST")
+        finally:
+            Origin.release.set()
+        for pending in held:
+            pending.result()
+
+    statuses = {request(f"/login?handler=unknown{i}", "POST", status=None).status for i in range(60)}
+    assert statuses == {200, 429}, statuses
+    for path in ("/signin-google", "/signin-yandex", "/login?handler=ExternalComplete"):
+        callback = request(path + ("&" if "?" in path else "?") + "code=" + MARKER).headers
+        assert callback["Cache-Control"] == "private, no-store" and callback["Referrer-Policy"] == "no-referrer"
+        assert callback["X-Frame-Options"] == "SAMEORIGIN" and callback["X-Content-Type-Options"] == "nosniff"
+        assert callback["Strict-Transport-Security"]
+        check_policy(callback)
+    request("/login?handler=Verify", "POST")
+    request("/account?handler=ConfirmProviderLink", "POST")
+    request("/healthz")
+    request("/")
+
+
+if __name__ == "__main__":
+    with (
+        tempfile.TemporaryDirectory(prefix="hw-nginx-", dir="/tmp") as root,
+        ThreadingHTTPServer((LOCAL, 0), Origin) as server,
+    ):
+        directory = Path(root)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with nginx(directory, server.server_port) as ports:
+                check(directory, *ports)
+        finally:
+            server.shutdown()
+        access = (directory / "access.log").read_text()
+        failures = (directory / "failures.log").read_text()
+        assert MARKER not in access + failures
+        routes = {line.split()[2] for line in access.splitlines()}
+        assert routes == {"/login", "/account", "/healthz", "/signin-google", "/signin-yandex", "asset", "page"}, routes
+        assert " 413 " in failures and " 405 " in failures and " 429 " not in access
+        print("Isolated nginx limits, forwarding, routes, headers and logging passed.")

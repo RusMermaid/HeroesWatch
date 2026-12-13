@@ -25,6 +25,8 @@ internal static class SessionSecurityChecks
         var store = new AccountStore(directory, clock);
         store.Initialize();
         var member = AddMember(store, "session-owner@example.test");
+        var css = Directory.CreateDirectory(Path.Combine(directory, "wwwroot", "css"));
+        await File.WriteAllTextAsync(Path.Combine(css.FullName, "fixture.css"), "body{}");
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             ApplicationName = typeof(AccountModel).Assembly.GetName().Name,
@@ -43,6 +45,8 @@ internal static class SessionSecurityChecks
         builder.Services.AddSingleton<CommunityReputationReader>();
         builder.Services.AddSingleton<CommunityReputationRefreshQueue>();
         builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(directory, "keys")));
+        builder.Services.AddPublicAssetCompression();
+        builder.Services.AddRequestAdmission();
         builder.Services.AddRazorPages();
         builder.Services.AddAuthorization();
         builder.Services.AddAuthentication(Scheme).AddCookie(options =>
@@ -51,9 +55,7 @@ internal static class SessionSecurityChecks
             options.TimeProvider = clock;
         }).AddHeroesWatchExternalSignIn(builder.Configuration);
         await using var app = builder.Build();
-        app.UseAuthentication();
-        app.UseAuthorization();
-        app.MapRazorPages();
+        global::Program.ConfigurePipeline(app);
         app.MapPost("/fixture-session", async (HttpContext context) =>
         {
             await MemberSession.SignInAsync(context, member);
@@ -68,7 +70,7 @@ internal static class SessionSecurityChecks
         var independent = await OpenBrowser();
         var otherContext = active.CopySession();
         await ExpectAccount(otherContext);
-        await SignOut(active);
+        await RequestAdmissionChecks.RunAsync(app, client, () => SignOut(active), path => otherContext.SendAsync(path));
         await ExpectSignedOut(otherContext);
         await ExpectAccount(independent);
 

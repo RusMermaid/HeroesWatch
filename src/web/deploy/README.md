@@ -100,9 +100,27 @@ Publish a reviewed, compatible build into a new release directory and activate i
 
 The first-install server backup is `/root/heroeswatch-setup/backups/20261101-initial`. It contains a consistent VPN database backup and the original certificate/service configuration. Keep backups and credentials on the server; do not copy them into this repository.
 
-The website's dedicated access and failure logs record normalized paths, status and timing. Query strings and referrers are omitted. Install `nginx-logrotate.conf` under `/etc/logrotate.d/heroeswatch` with root ownership. Create `/var/log/nginx/heroeswatch` as `root:www-data` with mode `0750`, and initialize its `access.log` and `failures.log` as `www-data:adm` with mode `0640`. Rotation retains seven daily files. The Ubuntu Nginx build keeps critical diagnostics in a bounded memory buffer. Protected crash captures can still contain in-flight requests.
+The website logs fixed route classes, status and timing. The failure log samples HTTP 429 responses. Raw URLs, profile names, authorization parameters, client addresses and referrers are omitted. Install `nginx-logrotate.conf` under `/etc/logrotate.d/heroeswatch` with root ownership. Create `/var/log/nginx/heroeswatch` as `root:www-data` with mode `0750`, and initialize its `access.log` and `failures.log` as `www-data:adm` with mode `0640`. Rotation retains seven daily files. The Ubuntu Nginx build keeps critical diagnostics in a bounded memory buffer. Protected crash captures can still contain in-flight requests.
 
-The apex and www HTTPS hosts send one-day HSTS. All website responses include SAMEORIGIN framing protection. Check the browser console for the report-only content security policy when changing media or sign-in integrations.
+The apex and www HTTPS hosts send one-day HSTS. The apex enforces same-origin scripts, styles and framing, with YouTube's privacy-enhanced player allowed for video embeds. OAuth form destinations are monitored through a report-only policy. Verify both provider callbacks and media playback when changing these headers.
+
+## Traffic protection
+
+The public IPv4 interface on this VPS is `ens4`. Xray serves both website and VPN traffic on TCP 443. The optional `heroeswatch-https-guard` service limits new SYN packets on that port per source address, allowing 120 per second and a burst of 480. Retries count, and people behind one network share the allowance. The source table expires idle entries after 30 seconds and holds at most 16,384 entries. Established data, the other VPN ports, ACME and SSH are outside this guard. Recheck the interface, address family and shared port before installing on another host.
+
+From a reviewed release, install the guard as root after saving any existing site-specific configuration. Apply only the dedicated table. The distribution-wide firewall service can flush unrelated tables.
+
+```sh
+install -m 0644 -o root -g root src/web/deploy/heroeswatch-https-guard.nft /etc/heroeswatch/
+install -m 0644 -o root -g root src/web/deploy/heroeswatch-https-guard.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl start heroeswatch-https-guard.service
+nft list counter ip heroeswatch_https_guard excess_syn
+```
+
+Verify HTTPS, both fallbacks, a member profile and real VPN traffic before enabling the guard at boot. Use `systemctl enable heroeswatch-https-guard.service` after acceptance. Roll back only this table with `systemctl disable --now heroeswatch-https-guard.service`.
+
+Nginx receives HTTPS from a local proxy. Its request and connection quotas use fixed route classes. The ASP.NET application also limits concurrent work before authentication. Code delivery, verification, callbacks and sign-out have independent capacity. The limits return HTTP 429 with retry guidance. The unprivileged `python3 -B src/web/tests/nginx_limits.py` fixture checks the proxy in isolation. Large traffic floods that fill the uplink require mitigation upstream.
 
 ## Shared VPS reboot
 

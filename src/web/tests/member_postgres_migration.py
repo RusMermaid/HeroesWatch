@@ -29,13 +29,15 @@ OWNER = "heroeswatch_members_owner"
 ARCHIVIST = "fixture-archivist@example.test"
 EDITOR = "fixture-editor@example.test"
 LINK_MAILBOX = "fixture-provider-link@example.test"
+YANDEX_MAILBOX = "fixture-yandex@example.test"
+YANDEX_SUBJECT = "synthetic-yandex-new-subject"
 ARCHIVIST_URL = "/u/hero/PineArchivist"
 EDITOR_URL = "/u/hero/HarbourEditor"
 FIXTURE_ALIASES = ("ÉtoileArchivist", "RetiredLighthouse")
 INVALID_ALIAS_KEY = "fixture-unrelated-alias-key"
 SENTINELS = (ARCHIVIST, EDITOR, "synthetic-google-subject-archivist",
              "synthetic-google-subject-editor", "Private Fixture Lookout", "ephemeral-fixture-token",
-             LINK_MAILBOX, "synthetic-google-subject-linked",
+             LINK_MAILBOX, "synthetic-google-subject-linked", YANDEX_MAILBOX, YANDEX_SUBJECT,
              *FIXTURE_ALIASES, INVALID_ALIAS_KEY)
 PG_CONNECTION_KEYS = {"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSFILE", "PGCONNECT_TIMEOUT"}
 
@@ -509,7 +511,9 @@ def rehearse(args, work, credentials, roles):
         check_empty_schema_drift(query, roles["migrator"], transfer, database)
     check_v4_snapshot(database, work, transfer, roles["migrator"])
     link_code = work / "provider-link-code"
-    with smtp_fixture(work, mirrors={LINK_MAILBOX: link_code}, refuse_notice_once=LINK_MAILBOX) as (inbox, mail_environment):
+    yandex_code = work / "yandex-code"
+    mirrors = {LINK_MAILBOX: link_code, YANDEX_MAILBOX: yandex_code}
+    with smtp_fixture(work, mirrors=mirrors, refuse_notice_once=LINK_MAILBOX) as (inbox, mail_environment):
         settings = {
             "DOTNET_ENVIRONMENT": "Development", "ASPNETCORE_ENVIRONMENT": "Development",
             "Accounts__Mail__DailyCodeLimit": "500",
@@ -562,7 +566,10 @@ def rehearse(args, work, credentials, roles):
             revoked_in_postgres = revoke_session(base, email_sign_in(base, inbox, "postgres-revoked@example.test"))
 
         run(["dotnet", args.checks, "postgres", source, state_path, credentials["app"]],
-            env=clean_environment() | mail_environment | {"HEROESWATCH_FIXTURE_PROVIDER_LINK_CODE_FILE": str(link_code)})
+            env=clean_environment() | mail_environment | {
+                "HEROESWATCH_FIXTURE_PROVIDER_LINK_CODE_FILE": str(link_code),
+                "HEROESWATCH_FIXTURE_YANDEX_CODE_FILE": str(yandex_code),
+            })
         assert query(roles["migrator"], """
             SELECT n.provider, n.attempts FROM member_private.member_security_notifications n
             JOIN member_private.members m ON m.id = n.member_id WHERE m.email = 'fixture-provider-link@example.test'
@@ -591,6 +598,10 @@ def rehearse(args, work, credentials, roles):
             shutil.copytree(source / "handoffs", rollback / "handoffs", copy_function=shutil.copy2)
         run(["dotnet", args.checks, "rollback", rollback, state_path])
         with closing(sqlite3.connect(rolled_db)) as fixture, fixture:
+            assert fixture.execute("""
+                SELECT count(*) FROM external_logins x JOIN members m ON m.id = x.member_id
+                WHERE x.provider = 'Yandex' AND x.subject = ? AND m.email = ?
+            """, (YANDEX_SUBJECT, YANDEX_MAILBOX)).fetchone() == (1,), "New Yandex identity survives rollback"
             assert fixture.execute("""
                 SELECT count(*) FROM member_sessions s JOIN members m ON m.id = s.member_id
                 WHERE s.revoked_at IS NOT NULL AND m.email IN (?, ?)
