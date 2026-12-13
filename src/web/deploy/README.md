@@ -120,7 +120,11 @@ nft list counter ip heroeswatch_https_guard excess_syn
 
 Verify HTTPS, both fallbacks, a member profile and real VPN traffic before enabling the guard at boot. Use `systemctl enable heroeswatch-https-guard.service` after acceptance. Roll back only this table with `systemctl disable --now heroeswatch-https-guard.service`.
 
-Nginx receives HTTPS from a local proxy. Its request and connection quotas use fixed route classes. The ASP.NET application also limits concurrent work before authentication. Code delivery, verification, callbacks and sign-out have independent capacity. The limits return HTTP 429 with retry guidance. The unprivileged `python3 -B src/web/tests/nginx_limits.py` fixture checks the proxy in isolation. Large traffic floods that fill the uplink require mitigation upstream.
+The Xray fallback sends plain HTTP to nginx over loopback without a client address. Nginx limits repeated requests by its own connection serial and a fixed route class. Separate connections have independent burst allowances. One-use connections do not allocate rate counters. Keep the forwarding header overrides in place. Never use a caller-supplied address, cookie or handler name as a client identity.
+
+A new connection gets a fresh allowance. These controls do not enforce a per-person HTTP quota. A separate ceiling bounds active requests, and the ASP.NET application limits concurrent work before authentication. Code delivery, verification, callbacks and sign-out have independent capacity. The limits return HTTP 429 with retry guidance. Traffic that fills the uplink requires mitigation upstream.
+
+Run the unprivileged `python3 -B src/web/tests/nginx_limits.py` fixture before deployment. Check that a busy keep-alive connection leaves a second connection and other sign-in steps available. When changing zone sizes or key expressions, choose fresh zone names so the running master can reload gracefully. Save the current site file, install the reviewed configuration, run `nginx -t` and reload nginx. Verify the new workers, HTTPS routes and sign-in controls. Restore the saved file and repeat the validation and reload if a check fails. The Xray listener can stay online throughout.
 
 ## Shared VPS reboot
 

@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -107,10 +107,10 @@ def check_policy(headers):
 
 
 def check(directory, clear, edge):
-    def request(path, method="GET", body=None, *, port=edge, host="heroeswatch.net", status=200):
+    def request(path, method="GET", body=None, *, port=edge, host="heroeswatch.net", status=200, channel=None):
         headers = {"Host": host, "Referer": MARKER, "Forwarded": MARKER, "X-Forwarded-For": MARKER,
                    "X-Real-IP": MARKER, "X-Forwarded-Host": MARKER, "Content-Type": "application/x-www-form-urlencoded"}
-        conn = http.client.HTTPConnection(LOCAL, port, timeout=5)
+        conn = channel or http.client.HTTPConnection(LOCAL, port, timeout=5)
         try:
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
@@ -121,7 +121,8 @@ def check(directory, clear, edge):
                 assert data == path.encode()
             return response
         finally:
-            conn.close()
+            if channel is None:
+                conn.close()
 
     challenge = "/.well-known/acme-challenge/sample"
     (directory / challenge[1:]).parent.mkdir(parents=True)
@@ -151,24 +152,59 @@ def check(directory, clear, edge):
     check_policy(origin_busy)
     assert origin_busy.get_all("Retry-After") == ["7"] and origin_busy["Cache-Control"] == "private, no-store"
 
-    # Hold a full class open and verify the next request fails without queuing.
+    # Twelve active account reads must not consume another client's allowance.
     with ThreadPoolExecutor(12) as pool:
         held = [pool.submit(request, "/account?hold") for _ in range(12)]
         try:
             for _ in held:
                 assert Origin.admitted.acquire(timeout=3)
-            busy = request("/account", status=429).headers
-            check_policy(busy)
-            assert busy["Retry-After"] == "2" and busy["Cache-Control"] == "private, no-store"
-            assert busy["Referrer-Policy"] == "no-referrer"
+            request("/account")
             request("/account?handler=Logout", "POST")
         finally:
             Origin.release.set()
         for pending in held:
             pending.result()
 
-    statuses = {request(f"/login?handler=unknown{i}", "POST", status=None).status for i in range(60)}
-    assert statuses == {200, 429}, statuses
+    # Independent connections, including clients behind the same loopback fallback,
+    # must not consume a shared rate budget on first use.
+    for _ in range(32):
+        request("/login?handler=Provider", "POST")
+
+    # Both connections are already in use. Saturating one class on one socket
+    # must leave the other socket and the other classes on this socket usable.
+    for path, method, sibling in (
+        ("/login", "GET", "/login?handler=ExternalComplete"),
+        ("/login?handler=Verify", "POST", "/signin-yandex"),
+        ("/login?handler=ExternalComplete", "GET", "/login"),
+        ("/login?handler=Provider", "POST", "/signin-google"),
+        ("/signin-google?code=" + MARKER, "GET", "/signin-yandex"),
+        ("/signin-yandex?code=" + MARKER, "GET", "/login?handler=ExternalComplete"),
+    ):
+        with (
+            closing(http.client.HTTPConnection(LOCAL, edge, timeout=5)) as hot,
+            closing(http.client.HTTPConnection(LOCAL, edge, timeout=5)) as other,
+        ):
+            for channel in (hot, other):
+                request("/", channel=channel)
+                request(path, method, channel=channel)
+            sockets = (hot.sock, other.sock)
+            assert all(sockets)
+            for i in range(40):
+                target = f"/login?handler=unknown{i}" if path.endswith("=Provider") else path
+                response = request(target, method, channel=hot, status=None)
+                if response.status == 429:
+                    break
+                assert response.status == 200
+            else:
+                raise AssertionError("A rapid burst on a reused connection was never limited")
+            busy = response.headers
+            check_policy(busy)
+            assert busy["Retry-After"] == "2" and busy["Cache-Control"] == "private, no-store"
+            assert busy["Referrer-Policy"] == "no-referrer"
+            request(path, method, channel=other)
+            request(sibling, channel=hot)
+            assert (hot.sock, other.sock) == sockets
+
     for path in ("/signin-google", "/signin-yandex", "/login?handler=ExternalComplete"):
         callback = request(path + ("&" if "?" in path else "?") + "code=" + MARKER).headers
         assert callback["Cache-Control"] == "private, no-store" and callback["Referrer-Policy"] == "no-referrer"
