@@ -1,0 +1,23 @@
+[Unit]
+Description=Limit excessive new connections to HeroesWatch shared HTTPS
+Documentation=man:nft(8)
+DefaultDependencies=no
+After=local-fs.target ufw.service nftables.service
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+ExecStartPre=/usr/sbin/nft -c -f /etc/heroeswatch/heroeswatch-https-guard.nft
+ExecStart=/usr/sbin/nft -f /etc/heroeswatch/heroeswatch-https-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/heroeswatch/heroeswatch-https-guard.nft
+ExecStop=/usr/sbin/nft destroy table ip heroeswatch_https_guard
+
+[Install]
+WantedBy=sysinit.target

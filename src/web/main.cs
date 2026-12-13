@@ -52,6 +52,7 @@ public static class Program
             .AddHeroesWatchExternalSignIn(builder.Configuration);
         builder.Services.AddAuthorization();
         builder.Services.AddPublicAssetCompression();
+        builder.Services.AddRequestAdmission();
         builder.Services.AddRazorPages();
         builder.Services.AddAntiforgery(options =>
         {
@@ -63,10 +64,17 @@ public static class Program
         });
 
         var app = builder.Build();
+        ConfigurePipeline(app);
+        app.Run();
+    }
 
+    internal static void ConfigurePipeline(WebApplication app)
+    {
         app.UseForwardedHeaders();
         app.UsePublicAssets();
         app.UseRouting();
+        // OAuth callbacks run inside authentication. Admit requests before any provider or session work.
+        app.UseRateLimiter();
         app.Use(async (context, next) =>
         {
             context.Response.OnStarting(() =>
@@ -85,9 +93,7 @@ public static class Program
         app.UseAuthentication();
         app.UseAuthorization();
 
-        app.MapGet("/healthz", () => Results.Text("Healthy", "text/plain"));
+        app.MapGet("/healthz", () => Results.Text("Healthy", "text/plain")).ShortCircuit();
         app.MapRazorPages();
-
-        app.Run();
     }
 }

@@ -1,0 +1,24 @@
+# Public IPv4 on ens4 only. HTTPS, IP downloads and VPN connections share TCP 443.
+# Recheck the interface and address families before use on another host.
+# Submit as one transaction. A reload resets only this table's buckets and counter.
+destroy table ip heroeswatch_https_guard
+table ip heroeswatch_https_guard {
+    set sources {
+        type ipv4_addr
+        flags dynamic,timeout
+        timeout 30s
+        gc-interval 5s
+        size 16384
+    }
+
+    counter excess_syn { }
+
+    chain public_https {
+        type filter hook input priority -10; policy accept;
+
+        # Count initial SYNs including retries and ECN. Leave SYN-ACK and data alone.
+        iifname "ens4" tcp dport 443 tcp flags & (fin | syn | rst | ack) == syn \
+            update @sources { ip saddr limit rate over 120/second burst 480 packets } \
+            counter name excess_syn drop
+    }
+}

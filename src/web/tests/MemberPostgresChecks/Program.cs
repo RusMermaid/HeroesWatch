@@ -50,7 +50,7 @@ internal static class Program
             CheckExistingRosterFollow(store);
             Check(store.ConsumeEmailChallenge(state.PendingToken, state.PendingCode) is not null,
                 "An unexpired email code remains usable on the new backend.");
-            await GoogleSignInChecks.RunAsync(store, args[1], state, clock);
+            await ExternalSignInChecks.RunAsync(store, args[1], state, clock);
             await VerifyRuntimeWritesAsync(store, state, args[1], connectionString);
             using var requestDatabase = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString)
             {

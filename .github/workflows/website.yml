@@ -41,6 +41,20 @@ jobs:
       - name: Check website release activation
         if: runner.os == 'Linux'
         run: python3 -B src/web/deploy/recovery/test-activate-release.py
+      - name: Check nginx request limits on loopback
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v nginx >/dev/null; then
+            mkdir -p "$RUNNER_TEMP/hw-nginx"
+            (
+              cd "$RUNNER_TEMP/hw-nginx"
+              sudo apt-get update -qq
+              apt-get download nginx
+              dpkg-deb --extract nginx_*.deb .
+            )
+            export PATH="$RUNNER_TEMP/hw-nginx/usr/sbin:$PATH"
+          fi
+          python3 -B src/web/tests/nginx_limits.py
       - name: Exercise published account sign-in
         if: runner.os == 'Linux'
         run: python3 src/web/tests/account_access.py "${{ runner.temp }}/heroeswatch-web"

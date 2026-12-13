@@ -16,7 +16,7 @@ using static HeroesWatch.MemberPostgresChecks.Program;
 
 namespace HeroesWatch.MemberPostgresChecks;
 
-internal static class GoogleSignInChecks
+internal static partial class ExternalSignInChecks
 {
     private const string QueueSubject = "synthetic-google-subject-queue";
     private const string QueueEmail = "fixture-background@example.test";
@@ -30,6 +30,8 @@ internal static class GoogleSignInChecks
 
         using var provider = new GoogleFixture();
         using var googleChannel = new HttpClient(provider);
+        using var yandexProvider = new YandexFixture();
+        using var yandex = new HttpClient(yandexProvider);
         using var forum = new ForumFixture();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -61,6 +63,8 @@ internal static class GoogleSignInChecks
         builder.Services.AddSingleton<EmailRequester>();
         builder.Services.AddSingleton<SignInMail>();
         builder.Services.AddSingleton<ExternalSignIn>();
+        builder.Services.AddPublicAssetCompression();
+        builder.Services.AddRequestAdmission();
         builder.Services.AddRazorPages();
         builder.Services.AddAuthorization();
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -77,10 +81,13 @@ internal static class GoogleSignInChecks
             options.Backchannel = googleChannel;
             options.TimeProvider = clock;
         });
+        builder.Services.PostConfigure<OAuthOptions>("Yandex", options =>
+        {
+            options.Backchannel = yandex;
+            options.TimeProvider = clock;
+        });
         await using var app = builder.Build();
-        app.UseAuthentication();
-        app.UseAuthorization();
-        app.MapRazorPages();
+        global::Program.ConfigurePipeline(app);
 
         var mailbox = store.StartEmailChallenge(LinkEmail)
             ?? throw new InvalidOperationException("The synthetic link owner requires a verified mailbox.");
@@ -143,6 +150,8 @@ internal static class GoogleSignInChecks
               (await fresh.PageAsync("/account")).QuerySelector("#main-content a[href^='/u/hero/']") is not null,
             "A new authoritative Google subject can join the member database.");
 
+        await VerifyGoogleClaimsAsync(OpenBrowser, provider, store);
+
         var background = OpenBrowser();
         await CompleteGoogleAsync(background, provider, QueueSubject, QueueEmail, verified: true, entry: "/login",
             handler: "Provider", expectedLocation: "/account");
@@ -171,6 +180,7 @@ internal static class GoogleSignInChecks
         Check(store.GetReputation(queueMember.Id).Forum is { Handle: HiddenSource, QualityPoints: 42, RedStars: 2 } &&
               store.GetPublicProfileForMember(queueMember.Id)?.ForumReading is null,
               "The background worker writes a private PostgreSQL snapshot without publishing it.");
+        await VerifyYandexAsync(OpenBrowser, store, state, yandexProvider);
         await app.StopAsync();
     }
 
@@ -288,19 +298,49 @@ internal static class GoogleSignInChecks
         result.Location is { IsAbsoluteUri: true } location &&
         location.Host is "accounts.google.com" or "oauth.yandex.ru" or "oauth.yandex.com";
 
+    private static async Task VerifyGoogleClaimsAsync(Func<Session> openBrowser, GoogleFixture provider, AccountStore store)
+    {
+        const string gmail = "synthetic-google-personal@gmail.com";
+        var subject = new string('9', 255);
+        var personal = openBrowser();
+        await CompleteGoogleAsync(personal, provider, subject, gmail, verified: true, entry: "/login",
+            handler: "Provider", expectedLocation: "/account", hosted: false);
+        var joined = store.SignInExternal("Google", subject, null, emailIsTrusted: false);
+        Check(joined is { Status: ExternalLoginStatus.SignedIn, Member.Email: gmail } &&
+              personal.ReadTicket(CookieAuthenticationDefaults.AuthenticationScheme)?.Principal
+                  .FindFirstValue(ClaimTypes.NameIdentifier) == joined.Member.Id,
+            "Verified personal Gmail needs no hosted domain and preserves the complete 255-character Google subject.");
+
+        // A longer subject with the same prefix must never resolve to that member by truncation.
+        var oversized = openBrowser();
+        await CompleteGoogleAsync(oversized, provider, subject + "0", gmail, verified: true, entry: "/login",
+            handler: "Provider", expectedLocation: "/login?error=external", hosted: false);
+
+        const string thirdPartySubject = "synthetic-google-third-party";
+        var thirdParty = openBrowser();
+        await CompleteGoogleAsync(thirdParty, provider, thirdPartySubject, "third-party@example.test",
+            verified: true, entry: "/login", handler: "Provider", expectedLocation: "/login", hosted: false);
+        Check((await thirdParty.SendAsync("/account")).Status == HttpStatusCode.Redirect &&
+              store.SignInExternal("Google", thirdPartySubject, null, emailIsTrusted: false).Status ==
+                  ExternalLoginStatus.EmailProofRequired,
+            "Google verification alone cannot bind a third-party mailbox without a hosted domain.");
+    }
+
     private static async Task CompleteGoogleAsync(Session browser, GoogleFixture provider, string subject, string email,
-        bool verified, string entry, string handler, string expectedLocation)
+        bool verified, string entry, string handler, string expectedLocation, bool hosted = true)
     {
         var challenge = await browser.PostRazorAsync(entry, handler, ("provider", "Google"));
         Check(challenge.Status == HttpStatusCode.Redirect && challenge.Location?.Host == "accounts.google.com",
             "The real Google entry point creates a protected provider challenge.");
-        await FinishGoogleAsync(browser, provider, challenge.Location!, subject, email, verified, expectedLocation);
+        await FinishGoogleAsync(browser, provider, challenge.Location!, subject, email, verified, expectedLocation, hosted);
     }
 
     private static async Task FinishGoogleAsync(Session browser, GoogleFixture provider, Uri challenge,
-        string subject, string email, bool verified, string expectedLocation)
+        string subject, string email, bool verified, string expectedLocation, bool hosted = true)
     {
-        provider.Identity = new { sub = subject, email, email_verified = verified, hd = "example.test" };
+        provider.Identity = hosted
+            ? new { sub = subject, email, email_verified = verified, hd = "example.test" }
+            : new { sub = subject, email, email_verified = verified };
         var parameters = QueryHelpers.ParseQuery(challenge.Query);
         Check(parameters.ContainsKey("code_challenge") && parameters.ContainsKey("state"),
             "The real OAuth challenge uses correlation and PKCE.");
@@ -309,6 +349,14 @@ internal static class GoogleSignInChecks
             ["code"] = "fixture-authorization-code",
             ["state"] = parameters["state"].ToString()
         }));
+        if (expectedLocation == "/login?error=external")
+        {
+            Check(callback.Status == HttpStatusCode.Redirect && callback.Location?.OriginalString == expectedLocation &&
+                  browser.ReadTicket(ExternalSignIn.CookieScheme) is null &&
+                  browser.ReadTicket(CookieAuthenticationDefaults.AuthenticationScheme) is null,
+                "The Google callback rejects a 256-character subject without issuing either ticket.");
+            return;
+        }
         Check(callback.Status == HttpStatusCode.Redirect &&
               callback.Location?.OriginalString == "/login?handler=ExternalComplete",
               "The synthetic code passes through the actual Google callback.");
@@ -324,8 +372,9 @@ internal static class GoogleSignInChecks
         {
             var proof = await browser.PageAsync("/login");
             var html = proof.DocumentElement!.OuterHtml;
-            Check(!html.Contains(email, StringComparison.Ordinal) && !html.Contains(subject, StringComparison.Ordinal),
-                "The provider email and subject stay out of the mailbox-proof page.");
+            Check(proof.QuerySelector("input[type=checkbox][name=ConfirmLink]") is not null &&
+                  !html.Contains(email, StringComparison.Ordinal) && !html.Contains(subject, StringComparison.Ordinal),
+                "The mailbox-proof page requires link consent without disclosing the provider email or subject.");
         }
     }
 

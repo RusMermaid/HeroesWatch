@@ -218,7 +218,7 @@ public static class ExternalAuthenticationExtensions
     {
         using var profile = await FetchProfileAsync(context, "Bearer");
         var claims = profile.RootElement;
-        var subject = ProfileString(claims, "sub") ?? throw new AuthenticationFailureException("Google returned no account identity.");
+        var subject = ProfileString(claims, "sub", maxLength: 255) ?? throw new AuthenticationFailureException("Google returned no account identity.");
         var email = ProfileString(claims, "email");
         var authoritative = claims.TryGetProperty("email_verified", out var verification) &&
             verification.ValueKind == JsonValueKind.True && email is not null &&
@@ -256,7 +256,7 @@ public static class ExternalAuthenticationExtensions
         return await JsonDocument.ParseAsync(content, cancellationToken: context.HttpContext.RequestAborted);
     }
 
-    private static string? ProfileString(JsonElement claims, string name)
+    private static string? ProfileString(JsonElement claims, string name, int maxLength = 254)
     {
         if (claims.ValueKind != JsonValueKind.Object ||
             !claims.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
@@ -265,7 +265,7 @@ public static class ExternalAuthenticationExtensions
         }
 
         var text = value.GetString();
-        return string.IsNullOrWhiteSpace(text) || text.Length > 254 ? null : text;
+        return string.IsNullOrWhiteSpace(text) || text.Length > maxLength ? null : text;
     }
 }
 
