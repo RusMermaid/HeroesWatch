@@ -35,8 +35,8 @@ internal static class Validation
     internal static int CheckSqlite(SqliteConnection db, SqliteTransaction tx)
     {
         var version = Count(db, tx, "PRAGMA main.user_version");
-        if (version is not (4 or 5))
-            throw new MigrationException("Expected SQLite member schema v4 or v5. Rehearse any source upgrade on a protected copy.");
+        if (version is not (4 or 5 or 6))
+            throw new MigrationException("Expected SQLite member schema v4, v5 or v6. Rehearse any source upgrade on a protected copy.");
         var expected = MemberTables.ForSqliteVersion((int)version);
         var tables = Names(db, tx, "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'");
         if (!tables.SetEquals(expected.Select(t => t.Name)))
@@ -44,7 +44,7 @@ internal static class Validation
         foreach (var table in expected)
         {
             var columns = Names(db, tx, $"SELECT name FROM pragma_table_xinfo('{table.Name}')");
-            var physicalColumns = table.Columns.Where(c => c.SqliteName != "rowid" && (version >= 5 || c.V4Default is null));
+            var physicalColumns = table.Columns.Where(c => c.SqliteName != "rowid" && version >= c.FirstSqliteVersion);
             if (!columns.SetEquals(physicalColumns.Select(c => c.SqliteName ?? c.Name)))
                 throw new MigrationException($"SQLite columns differ in {table.Name}.");
         }

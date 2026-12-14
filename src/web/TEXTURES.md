@@ -10,6 +10,14 @@ The brown interface textures are unchanged copies of the assets used by the Hero
 
 The 128 × 128 sand texture preserves the original tiles’ hue and grain at native scale. Their colors are muted and the deepest shadows are softened for legibility. The tile edges are feathered for seamless repetition over light backgrounds.
 
+## Delivery
+
+The two leather PNGs above remain the originals. The stylesheets use lossless WebP copies with identical decoded RGBA pixels. To regenerate, run `cwebp -lossless -exact -z 9 source.png -o target.webp`. Update the SHA-256 URL version in `site.css` when a CSS asset changes. The navigation tests verify each version against the file.
+
+The lead showcase poster is available at 480, 768, 960 and 1280 pixels wide. The original 1280-pixel WebP remains the fallback. The smaller files use `dwebp` followed by `cwebp -sharp_yuv -q 88 -m 6 -resize WIDTH 0`. Add available variants to the video entry’s `PosterSizes`. The masthead and news lists share a separate thumbnail.
+
+The Google sign-in mark is a local 48-pixel WebP rendition of [Google’s supplied G](https://developers.google.com/static/identity/images/g-logo.png). See the [provider’s button guidelines](https://developers.google.com/identity/branding-guidelines).
+
 ## Heroes Watch masthead
 
-The masthead depicts an original Heroes Watch harbour town. Grove inspired the violet woodland light, Necropolis the gothic belfry, Cove the timber quays, and Castle the stone gate. The lookout carries the brass Spyglass from Heroes III, artifact 53 in VCMI. The desktop and phone WebP files are crops of the same illustration.
+The masthead depicts an original Heroes Watch harbour town. Grove inspired the violet woodland light, Necropolis the gothic belfry, Cove the timber quays, and Castle the stone gate. The lookout carries the brass Spyglass from Heroes III, artifact 53 in VCMI. The desktop and phone WebP files are crops of the same illustration. The 960- and 1440-pixel desktop derivatives use the same proportions and framing as the original 1920-pixel illustration. Decode the original with `dwebp` and use `cwebp -sharp_yuv -q 87 -m 5 -resize WIDTH 0` to regenerate them.

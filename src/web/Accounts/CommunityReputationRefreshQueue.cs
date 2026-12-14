@@ -17,7 +17,7 @@ public sealed class CommunityReputationRefreshQueue(AccountStore store, Communit
     });
 
     internal bool QueueIfDue(string memberId, MemberReputation current) =>
-        current.FollowedHandle is { } handle && AccountStore.CanImportForumReputation(handle) &&
+        !current.UpdatesPaused && current.FollowedHandle is { } handle && AccountStore.CanImportForumReputation(handle) &&
         (current.NextRefreshAt is not { } next || next <= clock.GetUtcNow()) &&
         TryQueue(new(memberId, handle, VerifiedOnly: false));
 
@@ -114,7 +114,7 @@ public sealed class CommunityReputationRefreshQueue(AccountStore store, Communit
 
     private async Task RefreshAsync(RefreshRequest request, CancellationToken cancellationToken)
     {
-        // A source changed or disconnected while queued cannot borrow the old request.
+        // Recheck the stored pause, source and cooldown after the wait in the queue.
         if (store.TryBeginReputationRefresh(request.MemberId, request.Handle, request.VerifiedOnly) is not { } lease)
             return;
 

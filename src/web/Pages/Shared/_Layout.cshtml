@@ -1,5 +1,8 @@
 @using HeroesWatch.Web.Reading
+@inject Microsoft.AspNetCore.Mvc.ViewFeatures.IFileVersionProvider FileVersions
 @{
+    string Scene(string name) => FileVersions.AddFileVersionToPath(Context.Request.PathBase,
+        Url.Content($"~/images/heroes-watch-nightwatch{name}.webp"));
     var currentPage = ViewContext.RouteData.Values["page"] as string;
     var section = ViewData["EditorialSection"] as string;
     var stories = EditorialCatalog.Recent.Take(5).ToArray();
@@ -11,11 +14,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#142638">
     <title>@ViewData["Title"] | Heroes Watch</title>
-    <link rel="icon" href="~/favicon.ico" asp-append-version="true">
-    <link rel="preload" href="~/fonts/cinzel-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="~/css/site.css" asp-append-version="true">
     @await RenderSectionAsync("Head", required: false)
-    <script src="~/js/navigation.js" asp-append-version="true" defer></script>
+    <link rel="preload" href="~/fonts/cinzel-latin.woff2" asp-append-version="true" as="font" type="font/woff2" crossorigin>
+    <link rel="icon" href="~/favicon.ico" asp-append-version="true">
+    @if (stories.Length > 1 || currentPage is "/Index" or "/Article")
+    {
+        <script src="~/js/navigation.js" asp-append-version="true" defer></script>
+    }
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -24,9 +30,10 @@
             <partial name="_UtilityNav" />
             <div class="masthead">
                 <picture class="masthead-scene">
-                    <source media="(max-width: 40rem)" srcset="@Url.Content("~/images/heroes-watch-nightwatch-mobile.webp")"
+                    <source media="(max-width: 40rem)" srcset="@Scene("-mobile")"
                             width="960" height="400">
-                    <img class="masthead-art" src="~/images/heroes-watch-nightwatch.webp" asp-append-version="true"
+                    <img class="masthead-art" src="@Scene("")"
+                         srcset="@Scene("-960") 960w, @Scene("-1440") 1440w, @Scene("") 1920w" sizes="100vw"
                          width="1920" height="474" fetchpriority="high"
                          alt="A lookout studies the moonlit valley and harbour of Heroes Watch through a brass spyglass.">
                 </picture>

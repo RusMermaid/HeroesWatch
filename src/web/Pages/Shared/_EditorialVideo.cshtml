@@ -1,7 +1,12 @@
 @using HeroesWatch.Web.Reading
+@inject Microsoft.AspNetCore.Mvc.ViewFeatures.IFileVersionProvider FileVersions
 @model (EditorialVideo Video, string? Poster, string Alt, bool Lead)
 @{
     var video = Model.Video;
+    var candidates = video.PosterSizes is { Count: > 0 } sizes
+        ? string.Join(", ", sizes.Select(item =>
+            $"{FileVersions.AddFileVersionToPath(Context.Request.PathBase, Url.Content("~" + item.Path))} {item.Width}w"))
+        : null;
     var watchUrl = video.IsShort
         ? $"https://www.youtube.com/shorts/{Uri.EscapeDataString(video.Id)}"
         : $"https://www.youtube.com/watch?v={Uri.EscapeDataString(video.Id)}";
@@ -15,9 +20,10 @@
            aria-label="@playLabel">
             @if (!string.IsNullOrWhiteSpace(Model.Poster))
             {
-                <img class="editorial-image" src="@Url.Content("~" + Model.Poster)" alt="@Model.Alt"
+                <img class="editorial-image" src="@Url.Content("~" + Model.Poster)" asp-append-version="true" alt="@Model.Alt"
+                     srcset="@candidates" sizes="@(candidates is null ? null : "(max-width: 58rem) 94vw, 52vw")"
                      width="@(video.IsShort ? 405 : 1280)" height="720"
-                     loading="@(Model.Lead ? null : "lazy")" fetchpriority="@(Model.Lead ? "high" : null)" decoding="async">
+                     loading="@(Model.Lead ? null : "lazy")" fetchpriority="@(Model.Lead ? null : "low")" decoding="async">
             }
             <span class="video-play" aria-hidden="true">▶</span>
             @if (video.Duration is not null)

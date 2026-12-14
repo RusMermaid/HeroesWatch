@@ -12,7 +12,8 @@ public sealed record ForumReputationSnapshot(string Handle, int QualityPoints, i
 
 public sealed record MemberReputation(long LocalPoints, string? FollowedHandle, ForumReputationSnapshot? Forum,
     DateTimeOffset? LastFailureAt, DateTimeOffset? NextRefreshAt, bool HasFounderBadge = false,
-    bool HasFollowDecision = false, MemberStatus Status = MemberStatus.Member, bool PublicForumReputationHidden = false)
+    bool HasFollowDecision = false, MemberStatus Status = MemberStatus.Member, bool PublicForumReputationHidden = false,
+    bool UpdatesPaused = false)
 {
     public int NewsReputation => AccountStore.InitialNewsReputation;
     public string StatusLabel => MemberStatusNames.Label(Status);
@@ -29,7 +30,7 @@ public sealed partial class AccountStore
     private const int RefreshAfterFailure = 60 * 60;
     private const string ClearForumSnapshot = """
         quality_points = NULL, red_stars = NULL, captured_at = NULL, authenticated_source = 0,
-        failed_at = NULL, lease_token = NULL
+        failed_at = NULL, lease_token = NULL, updates_paused = 0
         """;
     private static void InitializeReputation(DbConnection connection, DbTransaction transaction)
     {
@@ -77,7 +78,7 @@ public sealed partial class AccountStore
             SELECT (SELECT COALESCE(SUM(points), 0) FROM reputation_awards WHERE member_id = m.id),
                    f.followed_handle, f.quality_points, f.red_stars, f.captured_at, f.failed_at, f.next_attempt_at,
                    f.member_id IS NOT NULL, COALESCE(s.status, 'Member'),
-                   COALESCE(f.authenticated_source = 1, FALSE), p.member_id IS NOT NULL
+                   COALESCE(f.authenticated_source = 1, FALSE), p.member_id IS NOT NULL, f.updates_paused
             FROM members AS m
             LEFT JOIN member_forum_reputation AS f ON f.member_id = m.id
             LEFT JOIN member_statuses AS s ON s.member_id = m.id
@@ -97,10 +98,38 @@ public sealed partial class AccountStore
         var handle = reader.GetString(1);
         var snapshot = ReadForumSnapshot(reader, 2, handle, reader.GetBoolean(9));
         var next = reader.GetInt64(6);
+        var paused = reader.GetInt32(11) == 1;
         return new(local, handle, snapshot,
             reader.IsDBNull(5) ? null : DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(5)),
-            next == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(next), hasFounderBadge, HasFollowDecision: true,
-            Status: status, PublicForumReputationHidden: hidden);
+            paused || next == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(next), hasFounderBadge,
+            HasFollowDecision: true, Status: status, PublicForumReputationHidden: hidden, UpdatesPaused: paused);
+    }
+
+    public bool SetReputationUpdatesPaused(string memberId, bool paused, string expectedHandle)
+    {
+        if (!CanImportForumReputation(expectedHandle))
+            return false;
+
+        using var connection = Open();
+        using var transaction = BeginWrite(connection);
+        var sources = ReadForumSources(connection, transaction, memberId);
+        if (sources?.Followed is not { } handle || CompareForumHandles(handle, expectedHandle) != 0 ||
+            sources.Match(handle) is null)
+            return false;
+
+        // A pause invalidates any in-flight result. Keep the original deadline, even for an
+        // interrupted lease. Replaying a resume must leave a newly acquired lease alone.
+        if (sources.UpdatesPaused != paused)
+        {
+            using var update = Command(connection, transaction, """
+                UPDATE member_forum_reputation SET updates_paused = @paused, lease_token = NULL
+                WHERE member_id = @id AND followed_handle = @handle;
+                """, ("@paused", paused ? 1 : 0), ("@id", memberId), ("@handle", handle));
+            if (update.ExecuteNonQuery() != 1)
+                return false;
+        }
+        transaction.Commit();
+        return true;
     }
 
     public bool SetPublicForumReputationVisibility(string memberId, bool visible)
@@ -135,7 +164,8 @@ public sealed partial class AccountStore
     internal static int CompareForumHandles(string? first, string? second) =>
         string.Compare(first?.Normalize(), second?.Normalize(), StringComparison.OrdinalIgnoreCase);
 
-    private sealed record ForumSources(string? Saved, string? Verified, string? Followed, bool HasDecision)
+    private sealed record ForumSources(string? Saved, string? Verified, string? Followed, bool HasDecision,
+        bool UpdatesPaused)
     {
         public string? Match(string handle)
         {
@@ -148,7 +178,8 @@ public sealed partial class AccountStore
     private static ForumSources? ReadForumSources(DbConnection connection, DbTransaction transaction, string memberId)
     {
         using var query = Command(connection, transaction, """
-            SELECT s.handle, r.handle, f.followed_handle, f.member_id IS NOT NULL FROM members m
+            SELECT s.handle, r.handle, f.followed_handle, f.member_id IS NOT NULL, COALESCE(f.updates_paused, 0)
+            FROM members m
             LEFT JOIN saved_community_profiles s ON s.member_id = m.id
             LEFT JOIN community_roster r ON r.claimed_member_id = m.id
             LEFT JOIN member_forum_reputation f ON f.member_id = m.id
@@ -157,7 +188,7 @@ public sealed partial class AccountStore
         using var row = query.ExecuteReader();
         return row.Read() ? new ForumSources(row.IsDBNull(0) ? null : row.GetString(0),
             row.IsDBNull(1) ? null : row.GetString(1), row.IsDBNull(2) ? null : row.GetString(2),
-            row.GetBoolean(3)) : null;
+            row.GetBoolean(3), row.GetInt32(4) == 1) : null;
     }
 
     internal static bool CanImportForumReputation(string? handle) =>
@@ -186,7 +217,8 @@ public sealed partial class AccountStore
             FROM community_roster AS r
             LEFT JOIN member_forum_reputation AS f ON f.member_id = r.claimed_member_id
             WHERE r.claimed_member_id IS NOT NULL AND
-                (f.member_id IS NULL OR (f.followed_handle IS NOT NULL AND f.next_attempt_at <= @now))
+                (f.member_id IS NULL OR
+                 (f.followed_handle IS NOT NULL AND f.updates_paused = 0 AND f.next_attempt_at <= @now))
             ORDER BY COALESCE(f.next_attempt_at, 0), r.claimed_member_id;
             """, ("@now", clock.GetUtcNow().ToUnixTimeSeconds()));
         using var reader = query.ExecuteReader();
@@ -215,6 +247,13 @@ public sealed partial class AccountStore
         SetFollow(connection, transaction, memberId, selected, sources);
         transaction.Commit();
         return true;
+    }
+
+    private static void DeclineNicknameFollow(DbConnection connection, DbTransaction transaction, string memberId)
+    {
+        // A nickname form can predate an explicit choice made in another tab.
+        if (ReadForumSources(connection, transaction, memberId) is { HasDecision: false, Verified: null } sources)
+            SetFollow(connection, transaction, memberId, null, sources);
     }
 
     private static bool FollowFromOnboarding(DbConnection connection, DbTransaction transaction,
@@ -264,7 +303,8 @@ public sealed partial class AccountStore
             SELECT 1 FROM members AS m
             LEFT JOIN member_forum_reputation AS f ON f.member_id = m.id
             WHERE m.id = @id AND
-                ((@verified AND f.member_id IS NULL) OR (f.followed_handle IS NOT NULL AND f.next_attempt_at <= @now));
+                ((@verified AND f.member_id IS NULL) OR
+                 (f.followed_handle IS NOT NULL AND f.updates_paused = 0 AND f.next_attempt_at <= @now));
             """, ("@id", memberId), ("@now", now), ("@verified", verifiedOnly));
         if (due.ExecuteScalar() is null)
             return null;
@@ -286,7 +326,7 @@ public sealed partial class AccountStore
 
         using var acquire = Command(connection, transaction, """
             UPDATE member_forum_reputation SET lease_token = @token, next_attempt_at = @next
-            WHERE member_id = @id AND followed_handle IS NOT NULL AND next_attempt_at <= @now
+            WHERE member_id = @id AND followed_handle IS NOT NULL AND updates_paused = 0 AND next_attempt_at <= @now
             RETURNING followed_handle;
             """, ("@id", memberId), ("@token", token), ("@now", now), ("@next", RetryAt(started, RefreshAfterFailure)));
         var selected = acquire.ExecuteScalar() as string;
@@ -301,7 +341,8 @@ public sealed partial class AccountStore
         using var connection = Open();
         using var transaction = BeginWrite(connection);
         const string guard = """
-             WHERE member_id = @id AND followed_handle = @handle AND lease_token = @token AND next_attempt_at > @now;
+             WHERE member_id = @id AND followed_handle = @handle AND updates_paused = 0
+               AND lease_token = @token AND next_attempt_at > @now;
             """;
         if (observed is not { IsAuthenticated: true } || observed.RedStars < 0 || !CanImportForumReputation(observed.Handle) ||
             CompareForumHandles(observed.Handle, lease.Handle) != 0)

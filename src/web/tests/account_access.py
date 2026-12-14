@@ -237,7 +237,7 @@ def forum_profiles(response, *, private_shortcut=False):
         if query.get("action") == ["viewprofile"]:
             destinations.extend(query.get("UserName", []))
     if private_shortcut:
-        labels = response.page.select("strong", inside=".account-bookmark") + response.page.select("a", inside=".account-bookmark")
+        labels = response.page.select("a", inside=".forum-verified")
     else:
         labels = response.page.select(".account-verified-community")
     handles = [label.text for label in labels]
@@ -331,6 +331,24 @@ def check_email_and_roster(base, mail, published, work, data):
 
 
     other = BrowserSession(base)
+    # A guest may carry a proposed public handle into settings. Only an explicit member POST saves it.
+    name = "Harbour Scout"
+    suggestion = {"CommunityProfile": "https://heroescommunity.com/member.php3?action=viewprofile&UserName=Harbour%20Scout"}
+    expect(other.request("/login?handler=ConnectProfile", suggestion).status, 400, "draft antiforgery protection")
+    invalid = other.submit("/login", "ConnectProfile", {"CommunityProfile": EMAIL_SHAPED_HANDLE})
+    expect(invalid.status, 200, "invalid draft stays on Login")
+    expect_private_address_absent(invalid, EMAIL_SHAPED_HANDLE)
+    for action in ("cancel", "continue"):
+        proposed = other.submit("/login", "ConnectProfile", suggestion)
+        redirects_to(proposed, "/login", "profile proposal returns to sign-in")
+        expect(urlsplit(proposed.location).query, "", "no handle in the login URL")
+        expect_cookie_lifetime(proposed, lambda key: key == "HeroesWatch.Dev.CommunityDraft", 900, "profile draft")
+        expect_private_address_absent(other.request("/login"), name)
+        redirects_to(other.request("/account"), "/login", "a profile link never signs in a guest")
+        if action == "cancel":
+            redirects_to(other.submit("/login", "CancelProfile"), "/login", "discard a profile draft")
+            expect(len(other.request("/login").page.select("#CommunityProfile")), 1, "draft cleared")
+
     redirects_to(other.submit("/login", "SendCode", {"Email": OTHER_EMAIL}), "/login",
                  "second member's email code request")
     other_code = mail.read_code(OTHER_EMAIL)
@@ -340,6 +358,11 @@ def check_email_and_roster(base, mail, published, work, data):
     redirects_to(other.submit("/login", "Verify", {"Code": other_code}), "/account",
                  "second member signs in")
     other_account = other.request("/account")
+    expect([entry.attrs.get("value") for entry in other_account.page.select("#CommunityProfile")], [name],
+           "the decoded draft appears only in the signed-in member's editable field")
+    expect(forum_profiles(other_account, private_shortcut=True), [], "a draft is not a saved connection")
+    expect(other_account.page.select(".account-reputation-profile"), [], "a draft does not start forum updates")
+    expect_private_address_absent(other.request("/account"), name)
     expect(COMMUNITY_HANDLE in main_page_text(other_account), False, "roster entries are private")
     expect("OtherFixtureMember" in main_page_text(other_account), False, "rejected roster import is atomic")
     expect(forum_profiles(other_account), [], "unmatched member has no verified forum profile")

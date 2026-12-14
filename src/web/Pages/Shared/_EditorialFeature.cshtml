@@ -41,7 +41,7 @@
     else
     {
         <figure class="editorial-media">
-            <img class="editorial-image" src="@Url.Content("~" + Model.Image)" alt="@Model.ImageAlt"
+            <img class="editorial-image" src="@Url.Content("~" + Model.Image)" asp-append-version="true" alt="@Model.ImageAlt"
                  width="1280" height="720" fetchpriority="high" decoding="async">
         </figure>
     }

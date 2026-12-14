@@ -6,7 +6,7 @@ from html import escape
 from playwright.sync_api import Error, TimeoutError, expect, sync_playwright
 
 from game_navigation import ARTICLE, BOARDS, LINK_GROUPS, VIDEOS, site_arguments, site_url
-from profile_browser_checks import check_profiles
+from profile_browser_checks import check_login_layout, check_profiles
 
 
 def open_page(page, url):
@@ -23,33 +23,6 @@ def click_destination(page, link, destination):
     assert navigation.value.ok, f"Could not load {destination}"
     page.wait_for_url(destination, wait_until="domcontentloaded")
     expect(page.locator("#main-content h1")).to_be_visible()
-
-
-def check_login_layout(browser, base_url):
-    page = browser.new_page(java_script_enabled=False)
-    try:
-        for width in (320, 390, 768, 1440):
-            page.set_viewport_size({"width": width, "height": 900})
-            open_page(page, base_url + "/login")
-            page.wait_for_load_state("load")
-            email_heading = page.locator("#email-heading")
-            provider_heading = page.locator("#provider-heading")
-            expect(email_heading).to_be_visible()
-            expect(provider_heading).to_be_visible()
-            viewport, content = page.evaluate("""async () => {
-                await document.fonts.ready;
-                return [document.documentElement.clientWidth, document.documentElement.scrollWidth];
-            }""")
-            assert content <= viewport, f"Login overflows the {width}px viewport"
-            email_box, provider_box = email_heading.bounding_box(), provider_heading.bounding_box()
-            if width == 1440:
-                assert abs(email_box["y"] - provider_box["y"]) < 3 and email_box["x"] < provider_box["x"], (
-                    "Desktop Login headings should align across both columns"
-                )
-            elif width < 400:
-                assert email_box["y"] < provider_box["y"], "Mobile Login headings should stack vertically"
-    finally:
-        page.close()
 
 
 def check_about_layout(browser, base_url):
@@ -101,10 +74,45 @@ def check_masthead(page, image_name):
         assert abs(center_x(selector) - center) <= 2, f"{selector} is off the masthead centreline"
 
 
+def check_first_visit(browser, base_url):
+    for width, density, masthead, poster in (
+        (390, 2, "heroes-watch-nightwatch-mobile.webp", "hwwoam-reckoning-768.webp"),
+        (768, 1, "heroes-watch-nightwatch-960.webp", "hwwoam-reckoning-768.webp"),
+        (1440, 1, "heroes-watch-nightwatch-1440.webp", "hwwoam-reckoning-768.webp"),
+        (1440, 2, "heroes-watch-nightwatch.webp", "hwwoam-reckoning.webp"),
+    ):
+        page = browser.new_page(viewport={"width": width, "height": 900}, device_scale_factor=density)
+        try:
+            open_page(page, base_url + "/")
+            page.wait_for_load_state("load")
+            check_masthead(page, masthead)
+            assert not page.locator("iframe").count()
+            resources = page.evaluate("""() => performance.getEntriesByType('resource').map(e => e.name)""")
+            assert sum("/fonts/cinzel-latin.woff2" in url for url in resources) == 1
+            assert sum("/images/heroes-watch-nightwatch" in url for url in resources) == 1
+            assert all("youtube" not in url for url in resources), "No player traffic before activation"
+            if page.locator(f'main .editorial-title a[href="{ARTICLE}"]').count():
+                selected = page.locator(".video-launch img").first.evaluate(
+                    "img => new URL(img.currentSrc).pathname")
+                assert selected == "/images/" + poster, (width, density, selected)
+                assert sum("/hwwoam-reckoning" in url and "-thumb" not in url for url in resources) == 1
+
+            open_page(page, base_url + "/news")
+            page.wait_for_load_state("load")
+            if page.locator(".carousel-slide").count() == 1:
+                assert not page.locator('script[src*="/js/navigation.js"]').count()
+            assert not page.evaluate("""() => performance.getEntriesByType('resource').some(e =>
+                e.name.includes('/images/hwwoam-reckoning') && !e.name.includes('-thumb'))"""), (
+                "News should reuse the carousel cover without the large poster"
+            )
+        finally:
+            page.close()
+
+
 def check_layout_and_links(browser, base_url):
     page = browser.new_page(viewport={"width": 1440, "height": 900})
     open_page(page, base_url + "/")
-    check_masthead(page, "heroes-watch-nightwatch.webp")
+    check_masthead(page, "heroes-watch-nightwatch-1440.webp")
 
     rails = [page.locator(selector).bounding_box()
              for selector in ("#installments", "#main-content", "#concepts")]
@@ -359,8 +367,10 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=args.channel)
         with site_url(args) as base_url:
+            check_first_visit(browser, base_url)
             script = check_layout_and_links(browser, base_url)
-            check_login_layout(browser, base_url)
+            if args.base_url:
+                check_login_layout(browser, base_url)
             check_about_layout(browser, base_url)
             check_carousel(browser, base_url, script)
             check_videos(browser, base_url, use_live_provider=args.base_url is not None)

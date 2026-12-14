@@ -26,6 +26,7 @@ APP = "heroeswatch_members_app"
 MIGRATOR = "heroeswatch_members_migrator"
 ADMIN = "hw_fixture_admin"
 OWNER = "heroeswatch_members_owner"
+PAUSE_MIGRATION = WEB / "deploy" / "members" / "003-forum-update-pause.sql"
 ARCHIVIST = "fixture-archivist@example.test"
 EDITOR = "fixture-editor@example.test"
 LINK_MAILBOX = "fixture-provider-link@example.test"
@@ -120,10 +121,55 @@ def new_cluster(work, bindir):
         for _ in range(2):
             for migration in ("001-schema.sql", "002-session-security.sql"):
                 query(role_environments["migrator"], None, "-f", schema / migration)
+        check_pause_upgrade(role_environments["migrator"], role_environments["app"])
         role_environments["admin"] = admin | {"PGDATABASE": DATABASE}
         yield credentials, role_environments
     finally:
         run(["pg_ctl", "-D", directory, "-w", "stop", "-m", "fast"], env=admin)
+
+
+def check_pause_upgrade(migrator, app):
+    # Only the disposable cluster created by new_cluster reaches this populated v2 upgrade.
+    query(app, None, "-f", PAUSE_MIGRATION, failure=True)
+    query(migrator, """
+        INSERT INTO member_private.members VALUES
+            ('paused', 'paused@example.test'), ('active', 'active@example.test');
+        INSERT INTO member_private.member_forum_reputation
+            (member_id, followed_handle, quality_points, red_stars, captured_at, failed_at,
+             next_attempt_at, lease_token, authenticated_source) VALUES
+            ('paused', 'Saved source', 4, 3, 10, NULL, 101, NULL, 1),
+            ('active', 'Other source', 2, 4, 20, 30, 202, 'ephemeral-fixture-token', 0);
+        INSERT INTO member_private.member_forum_public_privacy VALUES ('paused');
+        INSERT INTO member_private.saved_community_profiles VALUES ('paused', 'Saved source');
+    """)
+    unchanged = """
+        SELECT (SELECT count(*) FROM member_private.members) = 2
+            AND (SELECT version FROM member_private.schema_version) = 2
+            AND (SELECT member_id FROM member_private.member_forum_public_privacy) = 'paused'
+            AND (SELECT handle FROM member_private.saved_community_profiles WHERE member_id='paused') = 'Saved source'
+            AND EXISTS (SELECT 1 FROM member_private.member_forum_reputation WHERE member_id='paused'
+                AND followed_handle='Saved source' AND quality_points=4 AND red_stars=3 AND captured_at=10
+                AND failed_at IS NULL AND next_attempt_at=101 AND lease_token IS NULL AND authenticated_source=1)
+            AND EXISTS (SELECT 1 FROM member_private.member_forum_reputation WHERE member_id='active'
+                AND followed_handle='Other source' AND quality_points=2 AND red_stars=4 AND captured_at=20
+                AND failed_at=30 AND next_attempt_at=202 AND lease_token='ephemeral-fixture-token'
+                AND authenticated_source=0 AND updates_paused=0)
+    """
+    query(migrator, None, "-f", PAUSE_MIGRATION)
+    assert query(app, unchanged + " AND (SELECT sum(updates_paused) FROM member_private.member_forum_reputation)=0") == "t"
+    query(app, "UPDATE member_private.member_forum_reputation SET updates_paused=1 WHERE member_id='paused'")
+    query(migrator, None, "-f", PAUSE_MIGRATION)
+    for assignment, violation in (("updates_paused=2", "check_violation"), ("updates_paused=NULL", "not_null_violation"),
+                                  ("lease_token='ephemeral-fixture-token'", "check_violation")):
+        query(app, f"""
+            DO $test$ BEGIN
+                UPDATE member_private.member_forum_reputation SET {assignment} WHERE member_id='paused';
+                RAISE EXCEPTION 'Invalid pause or lease accepted';
+            EXCEPTION WHEN {violation} THEN NULL;
+            END $test$;
+        """)
+    assert query(app, unchanged + " AND (SELECT sum(updates_paused) FROM member_private.member_forum_reputation)=1") == "t"
+    query(migrator, "DELETE FROM member_private.members WHERE id IN ('paused','active')")
 
 
 def assert_private_fixture_file(file):
@@ -312,7 +358,20 @@ def assert_empty_member_tables(migrator):
     assert rows == "0", "A refused import must leave every member table empty"
 
 
-def check_v4_snapshot(database, work, transfer, migrator):
+def check_checkpoint_upgrade(args, previous_version, transfer):
+    directory = previous_version.with_suffix(".checkpoint")
+    directory.mkdir(mode=0o700)
+    checkpoint = directory / "accounts.sqlite3"
+    sqlite_copy(previous_version, checkpoint)
+    with site_url(args, extra_environment={"Accounts__Provider": "SQLiteEmergencyRollback"}, data_directory=directory):
+        with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True)) as fixture:
+            assert fixture.execute("PRAGMA user_version").fetchone() == (6,)
+            assert fixture.execute("SELECT sum(updates_paused) FROM member_forum_reputation").fetchone() == (0,)
+    # The upgraded checkpoint must match a direct import of the unchanged historical source.
+    transfer("verify", checkpoint)
+
+
+def check_v4_snapshot(args, database, work, transfer, migrator):
     previous_version = work / "previous-version.sqlite3"
     sqlite_copy(database, previous_version)
     with closing(sqlite3.connect(previous_version)) as fixture, fixture:
@@ -327,6 +386,7 @@ def check_v4_snapshot(database, work, transfer, migrator):
             DROP INDEX email_challenges_by_expiry;
             ALTER TABLE email_issuance DROP COLUMN requester_key;
             ALTER TABLE email_issuance DROP COLUMN admission_tier;
+            ALTER TABLE member_forum_reputation DROP COLUMN updates_paused;
             ALTER TABLE member_forum_reputation DROP COLUMN authenticated_source;
             PRAGMA user_version = 4;
         """)
@@ -354,7 +414,36 @@ def check_v4_snapshot(database, work, transfer, migrator):
     """) == "1", "Importing a legacy explicit disconnect honors the member's public privacy choice"
     assert query(migrator, "SELECT count(*) FROM member_private.member_forum_reputation WHERE authenticated_source <> 0") == "0"
     assert query(migrator, "SELECT count(*) FROM member_private.email_issuance WHERE requester_key IS NOT NULL OR admission_tier <> 0") == "0"
-    # This is a disposable cluster. Clear only the fixture rows before the v5 rehearsal.
+    assert query(migrator, "SELECT sum(updates_paused) FROM member_private.member_forum_reputation") == "0"
+    check_checkpoint_upgrade(args, previous_version, transfer)
+    clear_fixture_members(migrator)
+
+
+def check_v5_snapshot(args, database, work, transfer, migrator):
+    previous_version = work / "v5.sqlite3"
+    sqlite_copy(database, previous_version)
+    with closing(sqlite3.connect(previous_version)) as fixture, fixture:
+        fixture.executescript("""
+            ALTER TABLE member_forum_reputation DROP COLUMN updates_paused;
+            PRAGMA user_version = 5;
+        """)
+        fixture.execute("INSERT INTO member_forum_public_privacy SELECT id FROM members WHERE email=?", (EDITOR,))
+    transfer("import", previous_version)
+    transfer("verify", previous_version)
+    assert query(migrator, """
+        SELECT (SELECT sum(updates_paused) FROM member_private.member_forum_reputation) = 0
+            AND EXISTS (SELECT 1 FROM member_private.member_forum_reputation f
+                JOIN member_private.member_forum_public_privacy p USING (member_id)
+                WHERE f.authenticated_source=1 AND f.quality_points=4 AND f.red_stars=3 AND f.next_attempt_at>0)
+    """) == "t", "The v5 source has no pauses and keeps its private reading, provenance, cooldown and opt-out"
+    with closing(sqlite3.connect(previous_version.as_uri() + "?mode=ro", uri=True)) as fixture:
+        assert fixture.execute("PRAGMA user_version").fetchone() == (5,)
+    check_checkpoint_upgrade(args, previous_version, transfer)
+    clear_fixture_members(migrator)
+
+
+def clear_fixture_members(migrator):
+    # Only the synthetic rows in the disposable cluster are cleared before the next rehearsal.
     query(migrator, """
         TRUNCATE member_private.members, member_private.member_statuses, member_private.external_logins,
             member_private.community_roster, member_private.saved_community_profiles, member_private.member_nicknames,
@@ -438,15 +527,20 @@ def check_malformed_target(database, work, transfer, migrator):
 def expect_refused_startup(args, settings, source):
     try:
         with site_url(args, extra_environment=settings, data_directory=source):
-            raise AssertionError("The website started with excessive runtime privileges")
+            raise AssertionError("The website accepted an unsuitable member schema or runtime role")
     except RuntimeError as error:
         log = str(error)
         assert "PostgreSQL member" in log and "role" in log
         assert all(value not in log for value in SENTINELS), "Rejected startup disclosed private fixture data"
 
 
-def check_runtime_privilege_drift(args, roles, settings, source):
+def check_runtime_drift(args, roles, settings, source):
     cases = (
+        (roles["migrator"], "ALTER TABLE member_private.member_forum_reputation ALTER COLUMN updates_paused SET DEFAULT 1",
+         "ALTER TABLE member_private.member_forum_reputation ALTER COLUMN updates_paused SET DEFAULT 0"),
+        (roles["migrator"], "ALTER TABLE member_private.member_forum_reputation DROP CONSTRAINT member_forum_reputation_pause_lease",
+         """ALTER TABLE member_private.member_forum_reputation ADD CONSTRAINT member_forum_reputation_pause_lease
+            CHECK (updates_paused = 0 OR lease_token IS NULL)"""),
         (roles["migrator"], f"GRANT UPDATE (status) ON member_private.member_statuses TO {APP}",
          f"REVOKE UPDATE (status) ON member_private.member_statuses FROM {APP}"),
         (roles["migrator"], "GRANT INSERT ON member_private.reputation_awards TO PUBLIC",
@@ -506,10 +600,32 @@ def rehearse(args, work, credentials, roles):
                     credential or credentials["migrator"], "--check-member", "PineArchivist=Founder",
                     "--check-member", "HarbourEditor=Founder"], failure=failure)
 
+    if "admin" not in roles:
+        # An empty external fixture may still have the original v2 schema.
+        query(roles["migrator"], None, "-f", PAUSE_MIGRATION)
+    check_rollback = ["dotnet", args.migration, "check-legacy-rollback", "--postgres-file", credentials["migrator"]]
     run(["dotnet", args.migration, "check-schema", "--postgres-file", credentials["migrator"]])
+    run(check_rollback)
     if "admin" in roles:
         check_empty_schema_drift(query, roles["migrator"], transfer, database)
-    check_v4_snapshot(database, work, transfer, roles["migrator"])
+    check_v4_snapshot(args, database, work, transfer, roles["migrator"])
+    check_v5_snapshot(args, database, work, transfer, roles["migrator"])
+    with closing(sqlite3.connect(database)) as fixture, fixture:
+        assert fixture.execute("PRAGMA user_version").fetchone() == (6,)
+        assert fixture.execute("""
+            UPDATE member_forum_reputation SET updates_paused=1 WHERE member_id=(SELECT id FROM members WHERE email=?)
+        """, (ARCHIVIST,)).rowcount == 1
+        for assignment in ("updates_paused=2", "updates_paused=NULL", "lease_token='ephemeral-fixture-token'"):
+            try:
+                fixture.execute(f"UPDATE member_forum_reputation SET {assignment} WHERE updates_paused=1")
+            except sqlite3.IntegrityError:
+                continue
+            raise AssertionError("SQLite accepted an invalid pause or a legacy refresh lease")
+        before_pause = fixture.execute("""
+            SELECT followed_handle, quality_points, red_stars, captured_at, next_attempt_at, authenticated_source
+            FROM member_forum_reputation WHERE updates_paused=1
+        """).fetchone()
+        assert before_pause and before_pause[4] > 0
     link_code = work / "provider-link-code"
     yandex_code = work / "yandex-code"
     mirrors = {LINK_MAILBOX: link_code, YANDEX_MAILBOX: yandex_code}
@@ -533,6 +649,8 @@ def rehearse(args, work, credentials, roles):
         transfer("import", database)
         transfer("verify", database)
         transfer("import", database)
+        run(check_rollback, failure=True)
+        assert query(roles["migrator"], "SELECT sum(updates_paused) FROM member_private.member_forum_reputation") == "1"
         assert query(roles["migrator"], """
             SELECT (SELECT count(*) FROM member_private.member_sessions WHERE revoked_at IS NOT NULL),
                    (SELECT count(*) FROM member_private.member_security_notifications WHERE provider = 'Yandex')
@@ -554,7 +672,7 @@ def rehearse(args, work, credentials, roles):
         if "admin" in roles:
             check_schema_drift(query, roles["admin"], roles["migrator"], transfer, database, work)
             check_malformed_target(database, work, transfer, roles["migrator"])
-            check_runtime_privilege_drift(args, roles, postgres, source)
+            check_runtime_drift(args, roles, postgres, source)
             check_migration_privilege_drift(work, database, roles, transfer)
         with site_url(args, extra_environment=postgres, data_directory=source) as base:
             browser_check(base, BrowserSession(base, first.cookies), ARCHIVIST_URL, EDITOR_URL)
@@ -598,6 +716,12 @@ def rehearse(args, work, credentials, roles):
             shutil.copytree(source / "handoffs", rollback / "handoffs", copy_function=shutil.copy2)
         run(["dotnet", args.checks, "rollback", rollback, state_path])
         with closing(sqlite3.connect(rolled_db)) as fixture, fixture:
+            assert fixture.execute("PRAGMA user_version").fetchone() == (6,)
+            assert fixture.execute("""
+                SELECT followed_handle, quality_points, red_stars, captured_at, next_attempt_at, authenticated_source
+                FROM member_forum_reputation
+                WHERE member_id=(SELECT id FROM members WHERE email=?) AND updates_paused=1 AND lease_token IS NULL
+            """, (ARCHIVIST,)).fetchone() == before_pause, "The original paused source and exact deadline must round-trip"
             assert fixture.execute("""
                 SELECT count(*) FROM external_logins x JOIN members m ON m.id = x.member_id
                 WHERE x.provider = 'Yandex' AND x.subject = ? AND m.email = ?
@@ -612,7 +736,8 @@ def rehearse(args, work, credentials, roles):
             """, (LINK_MAILBOX,))
             assert changed.rowcount == 1, "A still-pending provider notice survives PostgreSQL rollback"
             assert fixture.execute("SELECT SUM(issued_count) FROM email_daily_admission").fetchone() == (6,)
-        with site_url(args, extra_environment=settings, data_directory=rollback) as base:
+        rollback_settings = settings | {"Accounts__Provider": "SQLiteEmergencyRollback"}
+        with site_url(args, extra_environment=rollback_settings, data_directory=rollback) as base:
             browser_check(base, BrowserSession(base, first.cookies), ARCHIVIST_URL, EDITOR_URL)
             browser_check(base, BrowserSession(base, second.cookies), EDITOR_URL, ARCHIVIST_URL)
             for revoked in (revoked_in_sqlite, revoked_in_postgres):

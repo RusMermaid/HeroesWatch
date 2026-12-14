@@ -169,17 +169,24 @@ internal static partial class AccountChecks
         ExpectReading(stale.QuerySelector("#reputation-forum"), 12, 3);
         ExpectSettings(stale);
 
-        await PostAccountFormAsync(browser, "StopReputation");
+        await PostAccountFormAsync(browser, "PauseReputation");
         var stopped = await browser.PageAsync("/account");
-        Expect(stopped.QuerySelector(".account-reputation-profile") is null &&
-            store.GetReputation(member.Id).LocalPoints == 2,
-            "Withdrawing consent hides the followed source without changing local points.");
+        Expect(stopped.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle &&
+            stopped.QuerySelector("form[action*='handler=ResumeReputation'] button")?.TextContent.Trim() == "Resume updates" &&
+            stopped.QuerySelector("form[action*='handler=RefreshReputation'], form[action*='handler=PauseReputation']") is null &&
+            store.GetReputation(member.Id) is { LocalPoints: 2, UpdatesPaused: true },
+            "Stopping updates leaves the private reading and local points intact.");
+        ExpectReading(stopped.QuerySelector("#reputation-forum"), 12, 3);
+        using (var csrf = await browser.PostAsync("/account?handler=ResumeReputation", [new("handle", handle)]))
+            Expect(csrf.StatusCode == HttpStatusCode.BadRequest, "Resuming requires antiforgery protection.");
+        await PostAccountFormAsync(browser, "ResumeReputation", [new("handle", "Someone Else")]);
+        Expect(store.GetReputation(member.Id).UpdatesPaused, "A stale resume form cannot change a different source.");
 
         clock.Advance(TimeSpan.FromDays(1));
         browser = await TestBrowser.SignInAsync(client, member.Id);
         var restarted = new AccountStore(directory, clock, founderMemberId: founder.Id);
         restarted.Initialize();
-        Expect(restarted.GetReputation(member.Id) is { FollowedHandle: null, HasFollowDecision: true },
+        Expect(restarted.GetReputation(member.Id) is { FollowedHandle: handle, HasFollowDecision: true, UpdatesPaused: true, Forum.RedStars: 3 },
             "Restarting the application cannot resume a paused source.");
         ExpectSettings(await browser.PageAsync("/account"));
         Expect(transport.Calls == 2, "Later visits honour the pause even when the source would be due.");
@@ -237,10 +244,12 @@ internal static partial class AccountChecks
         Expect(founderRead.QuerySelector(".account-verified-community") is null,
             "A founder's private reading does not verify the selected identity.");
         ExpectSettings(await approvedBrowser.PageAsync("/account"));
-        await PostAccountFormAsync(browser, "FollowReputation", [new("handle", handle)]);
-        Expect((await browser.PageAsync("/account")).QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle,
+        await PostAccountFormAsync(browser, "ResumeReputation");
+        var resumed = await browser.SettledAccountAsync(queue);
+        Expect(resumed.QuerySelector(".account-reputation-profile")?.TextContent.Trim() == handle &&
+            resumed.QuerySelector("form[action*='handler=PauseReputation']") is not null &&
+            !store.GetReputation(member.Id).UpdatesPaused,
             "The member can resume a deliberately paused source.");
-        await browser.SettledAccountAsync(queue);
         store.ImportCommunityRoster([new(dj.Email, "Dj")]);
         var djBrowser = await TestBrowser.SignInAsync(client, dj.Id);
         await CheckPublicPagesAsync(store, outsider, founderBrowser, approvedBrowser, djBrowser,
@@ -368,6 +377,9 @@ internal static partial class AccountChecks
         Expect(page.QuerySelector("#reputation-forum") is { } forum && forum.Closest("details") is null &&
             page.QuerySelector("#reputation-total, #reputation-rank, #reputation-details") is null,
             "Account settings show the private forum source directly and omit the old combined rank.");
+        Expect(page.QuerySelector("#reputation time, #disconnect-hint") is null &&
+            !page.Body!.TextContent.Contains("Last read", StringComparison.OrdinalIgnoreCase),
+            "Private settings omit timestamp history and the obsolete removal warning.");
         var accountLinks = page.QuerySelectorAll(".utility-nav > .member-link");
         Expect(accountLinks.Length == 1 && accountLinks[0].QuerySelector(".utility-nickname") is not null &&
             accountLinks[0].QuerySelector("a,button,input,select,textarea,summary,[tabindex],[role=link],[role=button]") is null &&

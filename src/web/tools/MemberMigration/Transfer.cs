@@ -53,8 +53,8 @@ internal static class Transfer
             using (var sqliteTx = sqlite.BeginTransaction(deferred: false))
             {
                 var version = Validation.CheckSqlite(sqlite, sqliteTx);
-                if (version != 5)
-                    throw new MigrationException("The current SQLite initializer did not produce the required v5 rollback template.");
+                if (version != 6)
+                    throw new MigrationException("The current SQLite initializer did not produce the required v6 rollback template.");
                 if (!IsEmpty(sqlite, sqliteTx))
                     throw new MigrationException("The current SQLite initializer produced a populated rollback template.");
                 Copy(pg, pgTx, sqlite, sqliteTx, version);

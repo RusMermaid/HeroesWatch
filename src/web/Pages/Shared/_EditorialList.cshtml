@@ -5,7 +5,8 @@
     {
         <li>
             <article class="editorial-item">
-                <img class="editorial-thumb" src="@Url.Content("~" + article.Image)" alt=""
+                <img class="editorial-thumb" src="@Url.Content("~" + (article.Thumbnail ?? article.Image))"
+                     asp-append-version="true" alt=""
                      width="240" height="135" loading="lazy" decoding="async">
                 <div class="editorial-item-copy">
                     <p class="editorial-meta">

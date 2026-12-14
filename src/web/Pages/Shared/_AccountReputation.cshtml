@@ -1,0 +1,34 @@
+@using System.Globalization
+@using HeroesWatch.Web.Accounts
+@model HeroesWatch.Web.Pages.AccountModel
+@{
+    var reputation = Model.Reputation;
+    var followed = reputation.FollowedHandle;
+    var reading = AccountStore.CanImportForumReputation(followed) ? reputation.Forum : null;
+    var source = AccountStore.CanImportForumReputation(followed) ? reading?.Handle ?? followed : null;
+}
+
+<section class="account-reputation" id="reputation" aria-label="Reputation">
+    <dl class="reputation-rows">
+        <div class="reputation-row" id="forum-reputation">
+            <dt>Heroes Community</dt>
+            <dd id="reputation-forum">
+                @if (reading is not null)
+                {
+                    <partial name="_ForumReputationReading" model="reading" />
+                }
+                else
+                {
+                    var state = source is null ? "Not linked" : reputation.UpdatesPaused ? "Paused"
+                        : reputation.LastFailureAt is not null ? "Unavailable"
+                        : Model.CanRefreshReputation ? "Not checked" : "Check later";
+                    <span class="reputation-status forum-reputation-status">@state</span>
+                }
+            </dd>
+        </div>
+        <div class="reputation-row" id="news-reputation">
+            <dt>News Reputation</dt>
+            <dd><span class="news-reputation-value">@reputation.NewsReputation.ToString("N0", CultureInfo.InvariantCulture)</span></dd>
+        </div>
+    </dl>
+</section>

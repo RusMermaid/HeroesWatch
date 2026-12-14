@@ -28,6 +28,17 @@ def check_schema_drift(query, admin, migrator, transfer, sqlite, work):
         """)
 
     drifts = [
+        ("""ALTER TABLE member_private.member_forum_reputation DROP CONSTRAINT member_forum_reputation_pause_lease,
+            ADD CONSTRAINT member_forum_reputation_pause_lease CHECK (updates_paused = 0 OR lease_token IS NULL) NOT VALID""",
+         "ALTER TABLE member_private.member_forum_reputation VALIDATE CONSTRAINT member_forum_reputation_pause_lease"),
+        ("""ALTER TABLE member_private.member_forum_reputation DROP CONSTRAINT member_forum_reputation_pause_value,
+            ADD CONSTRAINT member_forum_reputation_pause_value CHECK (updates_paused >= 0)""",
+         """ALTER TABLE member_private.member_forum_reputation DROP CONSTRAINT member_forum_reputation_pause_value,
+            ADD CONSTRAINT member_forum_reputation_pause_value CHECK (updates_paused IN (0, 1))"""),
+        ("ALTER TABLE member_private.member_forum_reputation ALTER COLUMN updates_paused SET DEFAULT 1",
+         "ALTER TABLE member_private.member_forum_reputation ALTER COLUMN updates_paused SET DEFAULT 0"),
+        ("ALTER TABLE member_private.member_forum_reputation ALTER COLUMN updates_paused DROP NOT NULL",
+         "ALTER TABLE member_private.member_forum_reputation ALTER COLUMN updates_paused SET NOT NULL"),
         ("""ALTER TABLE member_private.email_daily_admission DROP CONSTRAINT email_daily_admission_issued_count_check,
             ADD CONSTRAINT email_daily_admission_issued_count_check CHECK (issued_count > 0)""",
          """ALTER TABLE member_private.email_daily_admission DROP CONSTRAINT email_daily_admission_issued_count_check,
