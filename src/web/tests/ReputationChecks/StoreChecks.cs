@@ -1,5 +1,6 @@
 using HeroesWatch.Web.Accounts;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using static HeroesWatch.ReputationChecks.Program;
 
 namespace HeroesWatch.ReputationChecks;
@@ -42,8 +43,20 @@ internal static class StoreChecks
             store.FindMember(newcomer.Id)?.CommunityHandle is null,
             "One-step opt-in can use the new nickname as a private source without proving ownership.");
 
+        var otherTab = AddMember(store, "other-tab@example.test");
+        store.SaveCommunityProfile(otherTab.Id, SavedHandle);
+        Expect(store.SetReputationFollow(otherTab.Id, SavedHandle), "The second tab chose a forum source.");
+        var firstRead = store.TryBeginReputationRefresh(otherTab.Id)!;
+        store.FinishReputationRefresh(firstRead, new(SavedHandle, 4, 3, IsAuthenticated: true));
+        var afterSelection = store.GetReputation(otherTab.Id);
+        Expect(afterSelection.Forum?.QualityPoints == 4 &&
+               store.SetNickname(otherTab.Id, "Older Tab", false) == NicknameResult.Saved &&
+               store.GetReputation(otherTab.Id) == afterSelection,
+               "An older unchecked nickname form cannot erase a newly selected source or score.");
+
         CheckAwards(store, member.Id);
         await CheckRefreshesAsync(store, member.Id, clock);
+        await CheckPausedUpdatesAsync(Path.Combine(directory, "paused-updates"));
 
         // A v3 account database already contains the forum cache, aliases and award ledger.
         using (var previous = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -60,6 +73,7 @@ internal static class StoreChecks
                 DROP INDEX email_challenges_by_expiry;
                 ALTER TABLE email_issuance DROP COLUMN requester_key;
                 ALTER TABLE email_issuance DROP COLUMN admission_tier;
+                ALTER TABLE member_forum_reputation DROP COLUMN updates_paused;
                 ALTER TABLE member_forum_reputation DROP COLUMN authenticated_source;
                 DROP TABLE member_statuses;
                 PRAGMA user_version = 3;
@@ -98,6 +112,102 @@ internal static class StoreChecks
             "Only a deliberate private request for the current source can obtain its refresh lease.");
         Expect(restarted.SetReputationFollow(member.Id, null) && restarted.SetReputationFollow(member.Id, null),
             "Withdrawal is safe to repeat.");
+    }
+
+    private static async Task CheckPausedUpdatesAsync(string directory)
+    {
+        const string verified = "Étoile";
+        const string bookmark = "Private Lookout";
+        var clock = new FixtureClock();
+        var store = new AccountStore(directory, clock);
+        store.Initialize();
+        var member = AddMember(store, "paused@example.test");
+        var id = member.Id;
+        Expect(!store.SetReputationUpdatesPaused(id, true, verified),
+            "Pausing cannot create a follow or a reading.");
+        store.ImportCommunityRoster([new(member.Email, verified)]);
+        store.SaveCommunityProfile(id, bookmark);
+        store.FinishReputationRefresh(RequireLease(store, id), new(verified, 4, 3, IsAuthenticated: true));
+        var active = store.GetReputation(id);
+        var published = store.GetPublicProfileForMember(id);
+        Expect(published is { VerifiedForumHandle: verified, ForumReading: { QualityPoints: 4, RedStars: 3 } } &&
+            !store.SetReputationUpdatesPaused(id, true, bookmark) &&
+            store.SetReputationUpdatesPaused(id, true, "e\u0301TOILE") &&
+            store.SetReputationUpdatesPaused(id, true, verified),
+            "Pause is bound to the selected source and accepts its equivalent normalized spelling.");
+        var paused = active with { UpdatesPaused = true, NextRefreshAt = null };
+        Expect(store.GetReputation(id) == paused && store.GetPublicProfileForMember(id) == published &&
+            store.SetReputationFollow(id, verified) && store.GetReputation(id) == paused,
+            "Repeated pause and same-source selection preserve the approved handle, QP, stars and capture time.");
+        Expect(store.SetPublicForumReputationVisibility(id, false) &&
+            store.SetReputationUpdatesPaused(id, false, verified) &&
+            store.GetReputation(id) == (active with { PublicForumReputationHidden = true }) &&
+            store.TryBeginReputationRefresh(id) is null && store.SetReputationUpdatesPaused(id, true, verified),
+            "An early resume keeps public withdrawal and the original success cooldown.");
+
+        store = new AccountStore(directory, clock);
+        store.Initialize();
+        clock.Advance(TimeSpan.FromDays(2));
+        Expect(store.GetReputation(id) == (paused with { PublicForumReputationHidden = true }) &&
+            store.GetPublicProfileForMember(id) is { VerifiedForumHandle: null, ForumReading: null } &&
+            store.GetDueVerifiedReputationFollows(32).Count == 0 &&
+            store.TryBeginReputationRefresh(id, verified, verifiedOnly: true) is null &&
+            store.TryBeginReputationRefresh(id) is null,
+            "After a restart and an expired cooldown, a paused hidden source cannot be checked by either route.");
+
+        using var transport = new FixtureForum(name => FixtureForum.Profile(name, 70, 5));
+        using var reader = new CommunityReputationReader(transport, clock);
+        using var queue = new CommunityReputationRefreshQueue(store, reader, clock,
+            NullLogger<CommunityReputationRefreshQueue>.Instance);
+        Expect(!queue.QueueIfDue(id, store.GetReputation(id)) && store.SetReputationUpdatesPaused(id, false, verified) &&
+            queue.QueueIfDue(id, store.GetReputation(id)), "Only an explicit resume can enqueue the due reading.");
+        queue.QueueDueVerifiedFollows();
+        Expect(store.SetReputationUpdatesPaused(id, true, verified), "Pause while both requests wait for the worker.");
+        await queue.StartAsync(CancellationToken.None);
+        await queue.WaitForPendingAsync(id).WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.StopAsync(CancellationToken.None);
+        Expect(transport.Calls == 0 && store.GetReputation(id).Forum == active.Forum,
+            "Queued manual and scheduled jobs recheck the pause before contacting the forum.");
+
+        Expect(store.SetPublicForumReputationVisibility(id, true) && store.GetPublicProfileForMember(id) == published &&
+            store.SetReputationUpdatesPaused(id, false, verified), "Visibility can be restored independently of updates.");
+        var lease = RequireLease(store, id);
+        var deadline = store.GetReputation(id).NextRefreshAt;
+        Expect(store.SetReputationUpdatesPaused(id, true, verified), "An outstanding lease can be paused.");
+        store.FinishReputationRefresh(lease, null);
+        Expect(store.GetReputation(id) == paused && store.SetReputationUpdatesPaused(id, false, verified),
+            "A late failure cannot mark a paused reading as failed.");
+        store.FinishReputationRefresh(lease, new(verified, 99, 8, IsAuthenticated: true));
+        Expect(store.GetReputation(id) == (active with { NextRefreshAt = deadline }) &&
+            store.TryBeginReputationRefresh(id) is null, "Resume cannot revive the old lease or skip its cooldown.");
+
+        clock.Advance(TimeSpan.FromHours(1));
+        var retry = RequireLease(store, id);
+        Expect(store.SetReputationUpdatesPaused(id, false, verified), "Resuming twice is safe.");
+        store.FinishReputationRefresh(retry, null);
+        var failed = store.GetReputation(id);
+        Expect(failed.LastFailureAt == clock.GetUtcNow() && store.SetReputationUpdatesPaused(id, true, verified) &&
+            store.SetReputationUpdatesPaused(id, false, verified) && store.GetReputation(id) == failed,
+            "Duplicate resume preserves a fresh lease, and pause retains the resulting retry deadline.");
+        Expect(store.SetReputationUpdatesPaused(id, true, verified) && store.SetReputationFollow(id, bookmark) &&
+            store.GetReputation(id) is { FollowedHandle: bookmark, UpdatesPaused: false, Forum: null } switched &&
+            switched.NextRefreshAt == failed.NextRefreshAt && !store.SetReputationUpdatesPaused(id, true, verified) &&
+            store.GetPublicProfileForMember(id) is { VerifiedForumHandle: verified, ForumReading: null },
+            "A deliberate switch clears old points without granting a stale form control over the new source.");
+        Expect(store.SetReputationUpdatesPaused(id, true, bookmark) &&
+            !store.SetReputationUpdatesPaused(id, false, verified), "A stale resume cannot start the private source.");
+        store.SaveCommunityProfile(id, null);
+        Expect(store.GetReputation(id) is { FollowedHandle: null, UpdatesPaused: false, Forum: null } &&
+            store.SetReputationFollow(id, verified) && store.GetReputation(id).NextRefreshAt == failed.NextRefreshAt &&
+            store.TryBeginReputationRefresh(id) is null,
+            "Removing a paused bookmark cannot transfer its reading or bypass the account cooldown.");
+
+        var unnamed = AddMember(store, "unnamed-pause@example.test");
+        store.SaveCommunityProfile(unnamed.Id, bookmark);
+        Expect(store.SetReputationFollow(unnamed.Id, bookmark) && store.SetReputationUpdatesPaused(unnamed.Id, true, bookmark) &&
+            store.SetNickname(unnamed.Id, "New Scribe", false) == NicknameResult.Saved &&
+            store.GetReputation(unnamed.Id) is { FollowedHandle: bookmark, UpdatesPaused: true, Forum: null },
+            "An old nickname form cannot remove a paused private source awaiting its first reading.");
     }
 
     private static void CheckApprovedFollows(AccountStore store)

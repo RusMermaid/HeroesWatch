@@ -4,7 +4,8 @@ using Npgsql;
 
 namespace HeroesWatch.MemberMigration;
 
-internal sealed record Column(string Name, DbType Type, string? SqliteName = null, string? V4Default = null)
+internal sealed record Column(string Name, DbType Type, string? SqliteName = null,
+    int FirstSqliteVersion = 4, string LegacyDefault = "NULL")
 {
     public string Identifier(bool postgres) => $"\"{(postgres ? Name : SqliteName ?? Name)}\"";
 
@@ -32,7 +33,7 @@ internal sealed record MemberTable(string Schema, string Name, Column[] Columns,
 
     public string Identifier(bool postgres) => postgres ? $"{Schema}.{Name}" : $"main.{Name}";
 
-    public DbCommand Select(DbConnection db, DbTransaction tx, int sqliteVersion = 5)
+    public DbCommand Select(DbConnection db, DbTransaction tx, int sqliteVersion = 6)
     {
         var pg = db is NpgsqlConnection;
         var command = db.CreateCommand();
@@ -44,8 +45,8 @@ internal sealed record MemberTable(string Schema, string Name, Column[] Columns,
             return column.Identifier(pg) + sort + " NULLS FIRST";
         });
         var v4 = !pg && sqliteVersion == 4;
-        var columns = Columns.Select(c => v4 && c.V4Default is not null
-            ? $"{c.V4Default} AS {c.Identifier(pg)}" : c.Identifier(pg));
+        var columns = Columns.Select(c => !pg && sqliteVersion < c.FirstSqliteVersion
+            ? $"{c.LegacyDefault} AS {c.Identifier(pg)}" : c.Identifier(pg));
         var source = v4 && V4Source is not null ? V4Source : Identifier(pg);
         command.CommandText = $"SELECT {string.Join(", ", columns)} FROM {source} ORDER BY {string.Join(", ", order)}";
         return command;
@@ -95,11 +96,13 @@ internal static class MemberTables
         new(Private, "email_challenges", [Bytes("token_hash"), Bytes("code_hash"), Text("email"),
             Long("expires_at"), Number("attempts_left")], "token_hash"),
         new(Private, "email_issuance", [Text("email"), Long("issued_at"),
-            new("requester_key", DbType.String, V4Default: "NULL"), new("admission_tier", DbType.Int32, V4Default: "0")],
+            new("requester_key", DbType.String, FirstSqliteVersion: 5),
+            new("admission_tier", DbType.Int32, FirstSqliteVersion: 5, LegacyDefault: "0")],
             "email", "issued_at", "requester_key", "admission_tier"),
         new(Private, "member_forum_reputation", [Text("member_id"), Text("followed_handle"), Number("quality_points"),
             Number("red_stars"), Long("captured_at"), Long("failed_at"), Long("next_attempt_at"), Text("lease_token"),
-            new("authenticated_source", DbType.Int32, V4Default: "0")],
+            new("authenticated_source", DbType.Int32, FirstSqliteVersion: 5, LegacyDefault: "0"),
+            new("updates_paused", DbType.Int32, FirstSqliteVersion: 6, LegacyDefault: "0")],
             "member_id"),
         new(Private, "member_forum_public_privacy", [Text("member_id")], "member_id")
         {

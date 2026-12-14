@@ -18,6 +18,7 @@ internal static class Program
             PrivatePathChecks.Run(Path.Combine(root.FullName, "private-paths"));
             ProviderSelectionChecks.Run(Path.Combine(root.FullName, "provider-selection"));
             await AuthPrivacyChecks.RunAsync(Path.Combine(root.FullName, "auth-privacy"));
+            CommunityDraftChecks.Run();
             await ReaderChecks.RunAsync();
             await StoreChecks.RunAsync(Path.Combine(root.FullName, "store"));
             await AccountChecks.RunAsync(Path.Combine(root.FullName, "account"));

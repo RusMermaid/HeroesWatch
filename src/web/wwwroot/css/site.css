@@ -1,6 +1,6 @@
 @font-face {
     font-family: Cinzel;
-    src: url("../fonts/cinzel-latin.woff2") format("woff2");
+    src: url("../fonts/cinzel-latin.woff2?v=75UpbHeHGcPWWKgoTWUHgQBFCUiFG5EUSFraAdnT0_g") format("woff2");
     font-style: normal;
     font-weight: 400 900;
     font-display: swap;
@@ -13,12 +13,12 @@
     --display: Cinzel, "Palatino Linotype", Palatino, Georgia, serif;
     --ink: #22282b;
     --link: #254861;
-    --leather: url("../images/hwwoam-background-dark.png");
-    --hide: url("../images/hwwoam-background-light.png");
+    --leather: url("../images/hwwoam-background-dark.webp?v=sJBIHY3Rtm9JyQKqw6lP-PTFqom00oqIMsVORrD8KZ8");
+    --hide: url("../images/hwwoam-background-light.webp?v=P06ycVU77ay9-O9_pRbdpCqLcORwMzKJjMVqFnoC2SE");
     --metal: #8b9cab;
     --brass: #ad9163;
     --paper: #f0e7d4;
-    --sand: url("../images/hwwoam-sand.webp");
+    --sand: url("../images/hwwoam-sand.webp?v=sZKjz8sxSGRwV0Gb0DaKcw_zB9coWLWxxdksOTyQAOU");
     --book-edge: #8b7556;
     --engraving: #ab9470;
     --night: #101e31;
@@ -76,7 +76,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
         linear-gradient(100deg, #111f32e8, #1d3048e6 50%, #122035eb),
         #16263a var(--leather);
 }
-:where(.utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .brand-tagline,
+:where(.account-plate, .utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .brand-tagline,
        .rail-heading, .rail-links a, .carousel-controls button, .video-play, .video-external, .video-fullscreen) {
     --hexagon: polygon(var(--tip) 0, calc(100% - var(--tip)) 0, 100% 50%,
                        calc(100% - var(--tip)) 100%, var(--tip) 100%, 0 50%);
@@ -84,7 +84,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 
 /* The paint sits behind each control. Text, focus outlines and the full hit area
    remain rectangular; only the metal and enamel have six sides. */
-:where(.utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
+:where(.account-plate, .utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
     .carousel-controls button, .video-play, .video-external, .video-fullscreen) {
     --tip: .66rem;
     --edge: linear-gradient(155deg, #c4d2d6, #748c9d 38%, #44586b 60%, #98a6aa);
@@ -93,9 +93,9 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     position: relative;
     isolation: isolate;
 }
-:where(.utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
+:where(.account-plate, .utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
     .carousel-controls button, .video-play, .video-external, .video-fullscreen)::before,
-:where(.utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
+:where(.account-plate, .utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
     .carousel-controls button, .video-play, .video-external, .video-fullscreen)::after {
     position: absolute;
     z-index: -1;
@@ -103,12 +103,12 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     content: "";
     pointer-events: none;
 }
-:where(.utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
+:where(.account-plate, .utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
     .carousel-controls button, .video-play, .video-external, .video-fullscreen)::before {
     inset: var(--plate-y, 0px) var(--plate-x, 0px);
     background: var(--edge);
 }
-:where(.utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
+:where(.account-plate, .utility-nav a, .primary-nav > a, .mobile-jumps a, .recent-link, .rail-heading,
     .carousel-controls button, .video-play, .video-external, .video-fullscreen)::after {
     inset: calc(var(--plate-y, 0px) + var(--rim)) calc(var(--plate-x, 0px) + var(--rim) + 1px);
     background: var(--enamel);
@@ -171,7 +171,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
     flex: 0 0 auto;
     width: 10px;
     height: 9px;
-    mask: url("../images/accounts/hc-quality-star.png") center / contain no-repeat;
+    mask: url("../images/accounts/hc-quality-star.png?v=NX68dZOWTWHDYesWPyGYVnYxlg-TayqZVh2AANu4fkY") center / contain no-repeat;
     background-color: #5e327f;
 }
 
@@ -252,7 +252,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible {
 .brand-emblem, .nav-emblem {
     flex: none;
     aspect-ratio: 1;
-    background-image: url("../images/hwwoam-emblems.webp");
+    background-image: url("../images/hwwoam-emblems.webp?v=oJvqJ7CGuu2xBvXbF2BrOdTuu0RIQs07q7AayJ0Jw5M");
     background-size: 600% 300%;
     background-repeat: no-repeat;
 }

@@ -1,0 +1,32 @@
+@model HeroesWatch.Web.Pages.AccountModel
+@{
+    var saved = Model.SavedCommunityHandle;
+}
+
+<form method="post" asp-page-handler="SaveCommunityProfile" class="account-form">
+    <label asp-for="CommunityProfile">Username or profile link</label>
+    <div class="account-entry">
+        <div class="account-field account-plate">
+            <input asp-for="CommunityProfile" type="text" spellcheck="false" autocomplete="off" autocapitalize="none"
+                   maxlength="512" required aria-invalid="@(Model.CommunityError is null ? null : "true")"
+                   aria-describedby="@(Model.CommunityError is null ? "forum-help" : "forum-help forum-error")">
+        </div>
+        <button class="account-action account-plate" type="submit" aria-label="@(saved is null ? "Connect profile" : "Save profile")">@(saved is null ? "Connect" : "Save")</button>
+    </div>
+    @if (Model.CommunityError is not null)
+    {
+        <p id="forum-error" class="account-field-error" role="alert">@Model.CommunityError</p>
+    }
+    <p class="account-hint" id="forum-help">@(Model.HasCommunityDraft && saved is not null
+        ? "Saving replaces your private forum shortcut." : "Only you can see this shortcut.")</p>
+</form>
+@if (Model.HasCommunityDraft)
+{
+    <a asp-page="/Account" asp-fragment="forum-profile" class="account-link">Cancel</a>
+}
+else if (saved is not null)
+{
+    <form method="post" asp-page-handler="RemoveCommunityProfile">
+        <button class="account-text-button" type="submit">@(Model.RemovingShortcutClearsScore ? "Remove shortcut and score" : "Remove shortcut")</button>
+    </form>
+}

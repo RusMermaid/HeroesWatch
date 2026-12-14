@@ -20,7 +20,7 @@ DJ_FORUM_PROFILE = "https://heroescommunity.com/member.php3?action=viewprofile&U
 def sign_in(page, base_url, mail, address):
     page.goto(base_url + "/login")
     page.get_by_label("Email address").fill(address)
-    page.get_by_role("button", name="Send sign-in code").click()
+    page.get_by_role("button", name="Send code").click()
     page.get_by_label("Sign-in code").fill(mail.read_code(address))
     page.get_by_role("button", name="Sign in", exact=True).click()
     expect(page).to_have_url(base_url + "/account")
@@ -74,6 +74,90 @@ def check_profile_rows(page, base_url, path, *, linked, owner):
     assert fits, f"{path} reputation overflows at {page.viewport_size['width']}px"
 
 
+def check_login_layout(browser, base_url):
+    page = browser.new_page(java_script_enabled=False)
+    try:
+        for width in (320, 390, 768, 960, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.goto(base_url + "/login")
+            page.evaluate("document.fonts.ready.then(() => true)")
+            main = page.locator("#main-content")
+            expect(main.get_by_role("button", name="Sign in with Google")).to_be_visible()
+            expect(main.get_by_role("button", name="Sign in with Yandex ID")).to_be_visible()
+            expect(main.get_by_role("link", name="Visit Heroes Community", exact=False)).to_be_visible()
+            expect(main.locator('input[type="password"]')).to_have_count(0)
+            layout = main.evaluate("""root => {
+                const boxes = Array.from(root.querySelectorAll('.login-providers button'), b => {
+                    const icon = b.querySelector('img'), label = b.querySelector('span');
+                    const r = b.getBoundingClientRect(), l = label.getBoundingClientRect();
+                    const plate = getComputedStyle(b, '::after');
+                    return {
+                        top: r.y, width: r.width, height: r.height, loaded: icon.naturalWidth > 0,
+                        visibleHeight: parseFloat(plate.height), color: plate.backgroundColor,
+                        clipped: plate.clipPath.startsWith('polygon('),
+                        lines: l.height / parseFloat(getComputedStyle(label).lineHeight),
+                        alignment: Math.abs(icon.getBoundingClientRect().left + l.right - r.left - r.right)
+                    };
+                });
+                const fields = ['Email','CommunityProfile'].map(id => {
+                    const input = root.querySelector('#' + id);
+                    const rect = input.getBoundingClientRect();
+                    const action = input.form.querySelector('button').getBoundingClientRect();
+                    return {top: rect.y, right: rect.right, left: action.left,
+                            delta: Math.abs(rect.y - action.y), height: action.height};
+                });
+                return {boxes, fields, fits: document.documentElement.scrollWidth <= innerWidth};
+            }""")
+            google, yandex = layout["boxes"]
+            email, forum = layout["fields"]
+            assert layout["fits"] and email["top"] < google["top"] < yandex["top"] < forum["top"], width
+            assert google["width"] == yandex["width"] and google["height"] == yandex["height"]
+            for field in (email, forum):
+                assert field["left"] > field["right"] and field["delta"] <= 1 and field["height"] >= 44, field
+            for box in (google, yandex):
+                assert box["height"] >= 44 and box["clipped"] and box["loaded"], box
+                assert box["color"] == "rgb(255, 255, 255)" and box["lines"] < 1.1 and box["alignment"] < 2, box
+                if width <= 390:
+                    assert 30 <= box["visibleHeight"] <= 37, box
+    finally:
+        page.close()
+
+
+def check_forum_draft(browser, base_url, mail):
+    page = browser.new_page(java_script_enabled=False, viewport={"width": 390, "height": 844})
+    try:
+        page.goto(base_url + "/login")
+        form = page.locator("#main-content")
+        handle = "Azure Scout"
+        field = form.get_by_label("Username or profile link")
+        field.fill("https://heroescommunity.com/member.php3?action=viewprofile&UserName=Azure%20Scout")
+        form.get_by_role("button", name="Connect profile").click()
+        expect(page).to_have_url(base_url + "/login")
+        expect(form.get_by_role("status")).to_contain_text("Sign in")
+        expect(form).not_to_contain_text(handle)
+        address = "private-shortcut@example.test"
+        form.get_by_label("Email address").fill(address)
+        form.get_by_role("button", name="Send code").click()
+        expect(form.locator("#CommunityProfile")).to_have_count(0)
+        form.get_by_label("Sign-in code").fill(mail.read_code(address))
+        form.get_by_role("button", name="Sign in", exact=True).click()
+        expect(page).to_have_url(base_url + "/account#forum-profile")
+        expect(field).to_have_value(handle)
+        expect(form.locator(".account-reputation-profile,.account-verified-community")).to_have_count(0)
+        form.get_by_role("button", name="Connect profile").click()
+        expect(form.get_by_role("link", name=handle)).to_be_visible()
+        expect(form.locator(".account-reputation-profile,.account-verified-community")).to_have_count(0)
+        form.get_by_text("Edit shortcut", exact=True).click()
+        form.get_by_role("button", name="Remove shortcut", exact=True).click()
+        expect(field).to_have_value("")
+        expect(form).not_to_contain_text(handle)
+        form.get_by_role("button", name="Sign out", exact=True).click()
+        expect(page).to_have_url(base_url + "/login")
+        expect(field).to_have_value("")
+    finally:
+        page.close()
+
+
 def check_profiles(browser, args):
     assert args.base_url is None, "Profile fixtures must use the published local app"
     published = Path(args.published).resolve()
@@ -85,7 +169,11 @@ def check_profiles(browser, args):
         hold_fixture_forum_reads(data)
         with smtp_fixture(work) as (mail, environment):
             development = {"ASPNETCORE_ENVIRONMENT": "Development", "DOTNET_ENVIRONMENT": "Development"}
-            with site_url(args, extra_environment=environment | development, data_directory=data) as base_url:
+            providers = {f"Authentication__{name}__{key}": "fixture-app-client"
+                         for name in ("Google", "Yandex") for key in ("ClientId", "ClientSecret")}
+            with site_url(args, extra_environment=environment | development | providers, data_directory=data) as base_url:
+                check_login_layout(browser, base_url)
+                check_forum_draft(browser, base_url, mail)
                 dj = browser.new_page(java_script_enabled=False)
                 member = browser.new_page(java_script_enabled=False)
                 guest = browser.new_page(java_script_enabled=False)
@@ -123,7 +211,28 @@ def check_profiles(browser, args):
                             check_profile_rows(page, base_url, path, linked=linked, owner=owner)
                     dj.locator("#main-content").get_by_role("link", name="Account settings").click()
                     expect(dj).to_have_url(base_url + "/account")
-                    expect(dj.get_by_role("button", name="Disconnect forum reputation")).to_be_visible()
+                    for width in (320, 390, 768, 1440):
+                        for page in (dj, member):
+                            page.set_viewport_size({"width": width, "height": 900})
+                            page.goto(base_url + "/account")
+                            assert page.evaluate("""async () => {
+                                await document.fonts.ready;
+                                const top = s => document.querySelector(s).getBoundingClientRect().top;
+                                return document.documentElement.scrollWidth <= innerWidth &&
+                                    top('.account-identity') < top('#forum-reputation') &&
+                                    top('#news-reputation') < top('#sign-in-methods-heading') &&
+                                    top('#sign-in-methods-heading') < top('#forum-profile');
+                            }"""), f"Settings layout failed at {width}px"
+                    expect(dj.get_by_role("button", name="Stop updates")).to_be_visible()
+                    dj.get_by_role("button", name="Stop updates").click()
+                    expect(dj.get_by_role("button", name="Resume updates")).to_be_visible()
+                    expect(dj.locator("#reputation-forum .forum-reputation-points")).to_have_text("4 QP")
+                    expect(dj.locator("#reputation-forum .reputation-star")).to_have_count(3)
+                    expect(dj.locator("#main-content time")).to_have_count(0)
+                    check_profile_rows(guest, base_url, DJ_PROFILE, linked=True, owner=False)
+                    dj.reload()
+                    dj.get_by_role("button", name="Resume updates").click()
+                    expect(dj.get_by_role("button", name="Stop updates")).to_be_visible()
                 finally:
                     guest.close()
                     member.close()

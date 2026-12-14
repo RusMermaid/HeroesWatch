@@ -12,7 +12,7 @@ internal sealed record Options(string Operation, string SqlitePath, string Postg
     {
         const string usage = "Usage: MemberMigration import|verify|export --sqlite ABSOLUTE_PATH " +
             "--postgres-file ABSOLUTE_PATH [--check-member PUBLIC_HANDLE=STATUS ...]\n" +
-            "       MemberMigration check-schema --postgres-file ABSOLUTE_PATH";
+            "       MemberMigration check-schema|check-legacy-rollback --postgres-file ABSOLUTE_PATH";
         if (args.Length < 5 || args.Length % 2 != 1 || args[0] is not ("import" or "verify" or "export"))
             throw new MigrationException(usage);
         string? sqlite = null, postgres = null;
@@ -51,13 +51,19 @@ internal static class Program
     {
         try
         {
-            if (args is ["check-schema", "--postgres-file", var file] && Path.IsPathFullyQualified(file))
+            if (args is ["check-schema" or "check-legacy-rollback", "--postgres-file", var file] && Path.IsPathFullyQualified(file))
             {
                 using var target = Files.OpenPostgres(Path.GetFullPath(file));
                 using var transaction = target.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
                 Validation.CheckPostgres(target, transaction);
+                var legacy = args[0] == "check-legacy-rollback";
+                if (legacy && Validation.Count(target, transaction,
+                        "SELECT count(*) FROM member_private.member_forum_reputation WHERE updates_paused <> 0") != 0)
+                    throw new MigrationException("A paused forum source requires a pause-aware website release.");
                 transaction.Commit();
-                Console.WriteLine("Verified PostgreSQL v2 member schema and migrator scope.");
+                Console.WriteLine("Verified PostgreSQL v2 member schema through migration 003 and migrator scope.");
+                if (legacy)
+                    Console.WriteLine("No forum updates were paused at this checkpoint. Keep writers stopped until rollback.");
                 return 0;
             }
             var options = Options.Parse(args);

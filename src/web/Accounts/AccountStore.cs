@@ -77,8 +77,8 @@ public sealed partial class AccountStore
                 WHERE (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
                        AND name IN ('members', 'external_logins', 'member_public_profiles', 'member_statuses')) = 4;
                 """);
-            if (checkpoint.ExecuteScalar() is not long checkpointVersion || checkpointVersion is not (4 or 5))
-                throw new InvalidOperationException("A verified SQLite v4 or v5 member checkpoint is required for emergency rollback.");
+            if (checkpoint.ExecuteScalar() is not long checkpointVersion || checkpointVersion is not (4 or 5 or 6))
+                throw new InvalidOperationException("A verified SQLite v4, v5 or v6 member checkpoint is required for emergency rollback.");
         }
         using var journal = Command(connection, null, "PRAGMA journal_mode = WAL;");
         journal.ExecuteNonQuery();
@@ -128,7 +128,7 @@ public sealed partial class AccountStore
         schema.ExecuteNonQuery();
         using var version = Command(connection, transaction, "PRAGMA user_version;");
         var schemaVersion = Convert.ToInt64(version.ExecuteScalar(), CultureInfo.InvariantCulture);
-        if (schemaVersion is < 0 or > 5)
+        if (schemaVersion is < 0 or > 6)
             throw new InvalidOperationException("Unsupported SQLite member schema version.");
         if (schemaVersion == 0)
         {
@@ -176,6 +176,16 @@ public sealed partial class AccountStore
         InitializeReputation(connection, transaction);
         if (schemaVersion < 5)
             InitializeSessionSecurity(connection, transaction);
+        if (schemaVersion < 6)
+        {
+            using var pause = Command(connection, transaction, """
+                ALTER TABLE member_forum_reputation ADD COLUMN updates_paused INTEGER NOT NULL DEFAULT 0
+                    CHECK (updates_paused IN (0, 1))
+                    CHECK (updates_paused = 0 OR lease_token IS NULL);
+                PRAGMA user_version = 6;
+                """);
+            pause.ExecuteNonQuery();
+        }
 
         RepairMissingPublicProfiles(connection, transaction);
         AttachApprovedProfiles(connection, transaction);
@@ -329,7 +339,7 @@ public sealed partial class AccountStore
         if (selection.PreviousKey is null)
         {
             if (followPublicReputationIfUnnamed is false)
-                SetFollow(connection, transaction, memberId, null);
+                DeclineNicknameFollow(connection, transaction, memberId);
             if (followPublicReputationIfUnnamed is true &&
                 !FollowFromOnboarding(connection, transaction, memberId, name.Display, expectedCommunityHandle))
                 return NicknameResult.InvalidCommunityHandle;
@@ -415,14 +425,34 @@ public sealed partial class AccountStore
         return added;
     }
 
-    public CommunityMigration? FindCommunityMigration(string memberId)
+    // Settings need only display names. Read the invitation, shortcut and provider labels
+    // together, without returning a mailbox or a provider identifier to the page.
+    internal AccountConnections GetAccountConnections(string memberId)
     {
         using var connection = Open();
-        using var pending = Command(connection, null, """
-            SELECT r.handle FROM community_roster AS r JOIN members AS m ON m.email = r.email
-            WHERE m.id = @id AND r.claimed_member_id IS NULL AND r.auto_link = 0;
+        using var query = Command(connection, null, """
+            SELECT invitation.handle, saved.handle, login.provider
+            FROM members AS m
+            LEFT JOIN community_roster AS invitation ON invitation.email = m.email
+                AND invitation.claimed_member_id IS NULL AND invitation.auto_link = 0
+            LEFT JOIN saved_community_profiles AS saved ON saved.member_id = m.id
+            LEFT JOIN external_logins AS login ON login.member_id = m.id
+            WHERE m.id = @id
+            ORDER BY login.provider;
             """, ("@id", memberId));
-        return pending.ExecuteScalar() is string handle ? new(handle) : null;
+        using var reader = query.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException("The member account could not be found.");
+
+        var invitation = reader.IsDBNull(0) ? null : reader.GetString(0);
+        var shortcut = reader.IsDBNull(1) ? null : reader.GetString(1);
+        var providers = new List<string>(2);
+        do
+        {
+            if (!reader.IsDBNull(2))
+                providers.Add(reader.GetString(2));
+        } while (reader.Read());
+        return new(invitation, shortcut, providers);
     }
 
     public string? GetSavedCommunityProfile(string memberId)

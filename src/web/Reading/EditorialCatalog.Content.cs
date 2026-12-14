@@ -28,7 +28,9 @@ public static partial class EditorialCatalog
             SourceUrl: "https://www.youtube.com/@homm3dor",
             Videos:
             [
-                new("eWg-Seertzc", "HoMM 3: Day of Reckoning - Gameplay Showcase", Duration: "9:38"),
+                new("eWg-Seertzc", "HoMM 3: Day of Reckoning - Gameplay Showcase", Duration: "9:38",
+                    PosterSizes: [(480, "/images/hwwoam-reckoning-480.webp"), (768, "/images/hwwoam-reckoning-768.webp"),
+                        (960, "/images/hwwoam-reckoning-960.webp"), (1280, "/images/hwwoam-reckoning.webp")]),
                 new("7ShiZQzdN3g", "Forge Battle - Heroes of Might and Magic 3: Day of Reckoning",
                     Poster: "/images/hwwoam-forge-battle.webp", IsShort: true, Duration: "0:28")
             ])

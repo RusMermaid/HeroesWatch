@@ -71,8 +71,10 @@ internal static class Program
                 "The provider added after PostgreSQL cutover survives rollback.");
             Check(store.GetPublicProfileByHandle(PostCutoverNickname)?.Handle == PostCutoverNickname,
                 "A PostgreSQL-only profile survives reverse transfer.");
-            Check(store.GetReputation(state.SecondId).Forum is { QualityPoints: 4, RedStars: 5 },
-                "An updated PostgreSQL forum snapshot survives reverse transfer.");
+            Check(store.GetReputation(state.SecondId) is
+                { UpdatesPaused: true, NextRefreshAt: null, Forum: { QualityPoints: 4, RedStars: 5, IsAuthenticated: true } } &&
+                store.GetPublicProfileByHandle(SecondNickname)?.ForumReading is { QualityPoints: 4, RedStars: 5 },
+                "The PostgreSQL pause and published forum snapshot survive reverse transfer.");
             Check(store.ConsumeEmailChallenge(state.PendingToken, state.PendingCode) is null,
                 "An email challenge consumed after cutover stays consumed after rollback.");
         }
@@ -169,6 +171,10 @@ internal static class Program
               store.GetPublicProfileByHandle(state.RetiredHandle) is null &&
               store.GetPublicProfileByHandle(RetiredNickname) is null,
               "Canonical addresses, previous vanity aliases, generated aliases and retired aliases survive.");
+        var connections = store.GetAccountConnections(state.FirstId);
+        Check(connections.PrivateShortcut == PrivateForum && connections.PendingInvitation is null &&
+              connections.LinkedProviders.SequenceEqual(store.GetLinkedProviders(state.FirstId)) &&
+              connections.LinkedProviders.Count > 0, "Settings only report this member’s approved sign-in methods and shortcut.");
         Check(store.GetSavedCommunityProfile(state.FirstId) == PrivateForum &&
               store.GetReputation(state.FirstId) is { LocalPoints: 50, Forum: { QualityPoints: -2, RedStars: 4 } } &&
               store.GetReputation(state.SecondId).LocalPoints == -7,
@@ -220,17 +226,42 @@ internal static class Program
         Check(store.SetNickname(created.Id, PostCutoverNickname) == NicknameResult.Saved,
             "The new member returns to its previous public alias.");
 
-        var stored = store.GetReputation(state.SecondId);
+        await VerifyPausedRefreshAsync(store, state.SecondId, directory, connectionString);
+    }
+
+    private static async Task VerifyPausedRefreshAsync(AccountStore store, string memberId, string directory,
+        string connectionString)
+    {
+        var stored = store.GetReputation(memberId);
         var future = new AdvancedClock(stored.NextRefreshAt!.Value.AddSeconds(1));
-        var advancedStore = AccountStore.ForPostgreSql(directory, connectionString,
-            clock: future, founderMemberId: state.FirstId);
+        var advancedStore = AccountStore.ForPostgreSql(directory, connectionString, clock: future);
         var leases = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
-            Task.Run(() => advancedStore.TryBeginReputationRefresh(state.SecondId))));
+            Task.Run(() => advancedStore.TryBeginReputationRefresh(memberId))));
         var lease = leases.Single(item => item is not null)!;
-        advancedStore.FinishReputationRefresh(lease, new PublicForumReputation(SecondForum, 4, 5, IsAuthenticated: true));
-        Check(advancedStore.TryBeginReputationRefresh(state.SecondId) is null &&
-              advancedStore.GetReputation(state.SecondId).Forum is { QualityPoints: 4, RedStars: 5 },
-              "Only one refresh lease wins and rereading the same QP keeps the independent new star count.");
+        var deadline = advancedStore.GetReputation(memberId).NextRefreshAt!.Value;
+        Check(advancedStore.SetReputationUpdatesPaused(memberId, true, SecondForum) &&
+              !advancedStore.SetReputationUpdatesPaused(memberId, false, FirstForum),
+              "PostgreSQL pauses an outstanding lease and rejects a resume for the wrong source.");
+        advancedStore.FinishReputationRefresh(lease, new(SecondForum, 99, 9, IsAuthenticated: true));
+        var afterRetry = AccountStore.ForPostgreSql(directory, connectionString, new AdvancedClock(deadline));
+        Check(afterRetry.GetReputation(memberId) == (stored with { UpdatesPaused = true, NextRefreshAt = null }) &&
+              afterRetry.GetPublicProfileForMember(memberId)?.ForumReading == stored.Forum &&
+              afterRetry.GetDueVerifiedReputationFollows(32).All(row => row.MemberId != memberId) &&
+              afterRetry.TryBeginReputationRefresh(memberId, SecondForum, verifiedOnly: true) is null &&
+              afterRetry.TryBeginReputationRefresh(memberId) is null,
+              "Another store instance sees a paused PostgreSQL reading even when both refresh paths would be due.");
+        Check(advancedStore.SetReputationUpdatesPaused(memberId, false, SecondForum) &&
+              advancedStore.GetReputation(memberId).NextRefreshAt == deadline &&
+              advancedStore.TryBeginReputationRefresh(memberId) is null,
+              "Resuming a PostgreSQL follow retains the original lease deadline.");
+        advancedStore.FinishReputationRefresh(lease, null);
+        var resumed = afterRetry.TryBeginReputationRefresh(memberId, SecondForum, verifiedOnly: true)
+            ?? throw new InvalidOperationException("The resumed follow should be eligible at its previous deadline.");
+        afterRetry.FinishReputationRefresh(resumed, new(SecondForum, 4, 5, IsAuthenticated: true));
+        Check(afterRetry.TryBeginReputationRefresh(memberId) is null &&
+              afterRetry.GetReputation(memberId).Forum is { QualityPoints: 4, RedStars: 5 } &&
+              afterRetry.SetReputationUpdatesPaused(memberId, true, SecondForum),
+              "After an explicit resume, PostgreSQL records independent new stars and can pause the updated reading.");
     }
 
     internal static Member SignIn(AccountStore store, string subject, string email) =>

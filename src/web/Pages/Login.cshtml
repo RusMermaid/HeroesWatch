@@ -2,18 +2,16 @@
 @model HeroesWatch.Web.Pages.LoginModel
 @{
     ViewData["Title"] = "Login";
+    var pending = Model.PendingProvider;
+    var providerName = pending == "Yandex" ? "Yandex ID" : pending;
 }
 
 @section Head {
     <link rel="stylesheet" href="~/css/accounts.css" asp-append-version="true">
 }
 
-<div class="account-page">
-    <h1 class="section-heading">Login</h1>
-    @if (!Model.AwaitingCode && Model.PendingProvider is null)
-    {
-        <p class="account-footnote">Every member has a public profile showing their Heroes Watch nickname, member status and reputation. Email and sign-in details are private.</p>
-    }
+<div class="account-page login-page">
+    <h1 class="section-heading account-heading">@(Model.AwaitingCode ? "Check your email" : pending is null ? "Login" : "Verify your email")</h1>
 
     @if (Model.Message is { Length: > 0 } message)
     {
@@ -22,133 +20,115 @@
 
     @if (Model.AwaitingCode)
     {
-        <section class="account-panel account-panel--single" aria-labelledby="email-code-heading">
-            <h2 id="email-code-heading">Check your email</h2>
-            <p>Enter the eight-digit code from your sign-in email.</p>
-            <form method="post" asp-page-handler="Verify" class="account-form">
-                <label asp-for="Code">Sign-in code</label>
-                <input asp-for="Code" class="account-code" type="text" inputmode="numeric"
-                       pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="one-time-code" required>
-                <button class="account-action" type="submit">Sign in</button>
-            </form>
-            <form method="post" asp-page-handler="Reset" class="account-reset">
-                <button class="account-text-button" type="submit">Start again</button>
-            </form>
-        </section>
+        <form method="post" asp-page-handler="Verify" class="account-form code-form">
+            <label asp-for="Code">Sign-in code</label>
+            <div class="account-entry">
+                <div class="account-field account-plate">
+                    <input asp-for="Code" class="account-code" type="text" inputmode="numeric"
+                           pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="one-time-code" required
+                           aria-describedby="code-hint">
+                </div>
+                <button class="account-action account-plate" type="submit">Sign in</button>
+            </div>
+            <p class="account-hint" id="code-hint">Eight digits, valid for five minutes.</p>
+        </form>
+        <form method="post" asp-page-handler="Reset" class="account-reset">
+            <button class="account-text-button" type="submit">Start again</button>
+        </form>
     }
     else
     {
-        var pendingProvider = Model.PendingProvider;
-        var pendingName = pendingProvider == "Yandex" ? "Yandex ID" : pendingProvider;
+        @if (Model.EmailEnabled)
+        {
+            <form method="post" asp-page-handler="SendCode" class="account-form">
+                @if (pending is not null)
+                {
+                    <label class="account-confirm">
+                        <input asp-for="ConfirmLink" required>
+                        <span>Link @providerName to my Heroes Watch account after email verification.</span>
+                    </label>
+                }
+                @if (pending is not null && Model.HasProviderEmail)
+                {
+                    <p>We’ll send the code to your @providerName email.</p>
+                    <button class="account-action account-plate" type="submit">Send code</button>
+                }
+                else
+                {
+                    <label asp-for="Email" id="email-heading">Email address</label>
+                    <div class="account-entry">
+                        <div class="account-field account-plate">
+                            <input asp-for="Email" type="email" autocomplete="email" autocapitalize="none"
+                                   spellcheck="false" maxlength="254" required>
+                        </div>
+                        <button class="account-action account-plate" type="submit">Send code</button>
+                    </div>
+                }
+            </form>
+        }
+        else
+        {
+            <p class="account-hint" id="email-heading">Email sign-in is currently unavailable.</p>
+        }
 
-        <div class="account-panel @(pendingProvider is null ? "login-panel" : "account-panel--single")">
-            <div class="login-methods">
-                <section aria-labelledby="email-heading">
-                    <h2 id="email-heading">@(pendingProvider is null ? "Email code" : "Verify your email")</h2>
-                    @if (Model.EmailEnabled)
+        @if (pending is not null)
+        {
+            <form method="post" asp-page-handler="Reset" class="account-reset">
+                <button class="account-text-button" type="submit">Cancel linking @providerName</button>
+            </form>
+        }
+        else
+        {
+            <div class="login-providers" role="group" aria-label="Other sign-in methods">
+                @foreach (var provider in new[] { (Name: "Google", Enabled: Model.GoogleEnabled), (Name: "Yandex", Enabled: Model.YandexEnabled) })
+                {
+                    var label = provider.Name == "Yandex" ? "Yandex ID" : provider.Name;
+                    @if (provider.Enabled)
                     {
-                        <p>We’ll email you a one-time sign-in code.</p>
-                        <form method="post" asp-page-handler="SendCode" class="account-form">
-                            @if (pendingProvider is not null && Model.HasProviderEmail)
-                            {
-                                <p>The code will go to the email address on your @pendingName account.</p>
-                            }
-                            else
-                            {
-                                <label asp-for="Email">Email address</label>
-                                <input asp-for="Email" type="email" autocomplete="email" autocapitalize="none"
-                                       spellcheck="false" maxlength="254" required>
-                            }
-                            @if (pendingProvider is not null)
-                            {
-                                <label class="account-confirm">
-                                    <input asp-for="ConfirmLink" required>
-                                    <span>Link @pendingName to my Heroes Watch account once I verify this email.</span>
-                                </label>
-                            }
-                            <button class="account-action" type="submit">Send sign-in code</button>
+                        <form method="post" asp-page-handler="Provider">
+                            <input type="hidden" name="provider" value="@provider.Name">
+                            <button class="account-provider account-plate" type="submit">
+                                <partial name="_ProviderMark" model="provider.Name" />
+                                <span>Sign in with @label</span>
+                            </button>
                         </form>
                     }
-                    else if (pendingProvider is not null)
+                    else if (provider.Name == "Yandex" && Model.EmailEnabled)
                     {
-                        <p class="account-unavailable">Email verification is currently unavailable. Try again later to finish linking @pendingName.</p>
+                        <a class="account-provider account-plate" href="#Email">
+                            <partial name="_ProviderMark" model="provider.Name" />
+                            <span>Use a Yandex email</span>
+                        </a>
                     }
                     else
                     {
-                        <p class="account-unavailable">Email sign-in setup is pending.</p>
+                        <span class="account-hint">@label is unavailable.</span>
                     }
-                    @if (pendingProvider is not null)
-                    {
-                        <form method="post" asp-page-handler="Reset" class="account-reset">
-                            <button class="account-text-button" type="submit">Cancel linking @pendingName</button>
-                        </form>
-                    }
-                </section>
-
-                @if (pendingProvider is null)
-                {
-                    <section class="login-external" aria-labelledby="provider-heading">
-                        <h2 id="provider-heading">Google and Yandex</h2>
-                        <ul class="login-provider-actions">
-                            @if (Model.GoogleEnabled)
-                            {
-                                <li>
-                                    <form method="post" asp-page-handler="Provider">
-                                        <input type="hidden" name="provider" value="Google">
-                                        <button class="account-provider" type="submit" aria-label="Sign in with Google">
-                                            <img src="~/images/accounts/sign-in-with-google.png" asp-append-version="true"
-                                                 width="180" height="40" alt="">
-                                        </button>
-                                    </form>
-                                </li>
-                            }
-                            else
-                            {
-                                <li class="login-provider-status">
-                                    <span>Google</span>
-                                    <span class="account-option-status">Setup pending</span>
-                                </li>
-                            }
-
-                            @if (Model.YandexEnabled)
-                            {
-                                <li>
-                                    <form method="post" asp-page-handler="Provider">
-                                        <input type="hidden" name="provider" value="Yandex">
-                                        <button class="account-provider" type="submit" aria-label="Sign in with Yandex ID">
-                                            <img src="~/images/accounts/sign-in-with-yandex.svg" asp-append-version="true"
-                                                 width="228" height="44" alt="">
-                                        </button>
-                                    </form>
-                                </li>
-                            }
-                            else if (Model.EmailEnabled)
-                            {
-                                <li>
-                                    <a class="login-mail-choice" href="#Email" aria-describedby="yandex-email-purpose">
-                                        <partial name="_YandexIdMark" />
-                                        <span>Use a Yandex email</span>
-                                    </a>
-                                    <span id="yandex-email-purpose" hidden>Receive a sign-in code by email.</span>
-                                </li>
-                            }
-                            else
-                            {
-                                <li class="login-provider-status">
-                                    <span class="account-provider-name"><partial name="_YandexIdMark" /> Yandex ID</span>
-                                    <span class="account-option-status">Setup pending</span>
-                                </li>
-                            }
-                        </ul>
-                    </section>
                 }
             </div>
-        </div>
+            <section class="account-forum" aria-label="Heroes Community">
+                <partial name="_CommunityBrand" />
+                @if (Model.HasCommunityDraft)
+                {
+                    <form method="post" asp-page-handler="CancelProfile" class="draft-actions">
+                        <p role="status">Sign in to confirm your forum profile.</p>
+                        <button class="account-text-button" type="submit">Cancel</button>
+                    </form>
+                }
+                else if (Model.CanDraftCommunityProfile)
+                {
+                    <form method="post" asp-page-handler="ConnectProfile" class="account-form">
+                        <label asp-for="CommunityProfile">Username or profile link</label>
+                        <div class="account-entry">
+                            <div class="account-field account-plate">
+                                <input asp-for="CommunityProfile" type="text" spellcheck="false" autocomplete="off"
+                                       autocapitalize="none" maxlength="512" required>
+                            </div>
+                            <button class="account-action account-plate" type="submit" aria-label="Connect profile">Connect</button>
+                        </div>
+                    </form>
+                }
+            </section>
+        }
     }
-
-    <section class="account-panel account-community" aria-labelledby="community-heading">
-        <h2 id="community-heading"><partial name="_CommunityBrand" /></h2>
-        <p>An approved Heroes Community profile links automatically when you verify its email. If its forum name is available, it becomes your starting nickname. You can choose a different nickname in Account settings.</p>
-    </section>
-    <p class="account-footnote"><a asp-page="/Privacy">Privacy and account data</a></p>
 </div>

@@ -1,0 +1,9 @@
+@model string
+@if (Model == "Yandex")
+{
+    <partial name="_YandexIdMark" />
+}
+else
+{
+    <img class="provider-mark" src="~/images/accounts/google-mark.webp" asp-append-version="true" width="20" height="20" alt="">
+}

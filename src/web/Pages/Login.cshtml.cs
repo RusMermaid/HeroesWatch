@@ -15,6 +15,10 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
     [BindProperty] public string? Code { get; set; }
     [BindProperty] public bool ConfirmLink { get; set; }
 
+    [BindProperty, FromForm] public string? CommunityProfile { get; set; }
+    public bool CanDraftCommunityProfile => session.CanDraftCommunityProfile(HttpContext);
+    public bool HasCommunityDraft { get; private set; }
+
     public bool EmailEnabled => mail.IsConfigured;
     public bool GoogleEnabled => external.Find("Google") is not null;
     public bool YandexEnabled => external.Find("Yandex") is not null;
@@ -33,6 +37,27 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
             requester.Start(HttpContext);
         var message = error == "external" ? "The provider could not complete sign-in. Please try again." : null;
         return Show(session.ReadFlow(HttpContext), message);
+    }
+
+    public IActionResult OnPostConnectProfile()
+    {
+        if (User.Identity?.IsAuthenticated == true)
+            return RedirectToPage("/Account");
+        if (!CanDraftCommunityProfile)
+            return RedirectToPage("/Login");
+        if (session.TrySaveCommunityDraft(HttpContext, CommunityProfile))
+            return RedirectToPage("/Login");
+
+        return Show(null, "Enter a Heroes Community username or member profile link.");
+    }
+
+    public IActionResult OnPostCancelProfile()
+    {
+        if (User.Identity?.IsAuthenticated == true)
+            return RedirectToPage("/Account");
+        if (CanDraftCommunityProfile)
+            session.ClearCommunityDraft(HttpContext);
+        return RedirectToPage("/Login");
     }
 
     public Task<IActionResult> OnPostSendCodeAsync(CancellationToken cancellationToken) =>
@@ -149,7 +174,7 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         }
         session.ClearFlow(HttpContext);
         await MemberSession.SignInAsync(HttpContext, member);
-        return RedirectToPage("/Account", new { status });
+        return AfterSignIn(status);
     }
 
     public IActionResult OnPostProvider(string? provider)
@@ -200,7 +225,7 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         if (signIn.Status == ExternalLoginStatus.SignedIn && signIn.Member is not null)
         {
             await MemberSession.SignInAsync(HttpContext, signIn.Member);
-            return RedirectToPage("/Account");
+            return AfterSignIn();
         }
         if (signIn.Status == ExternalLoginStatus.EmailProofRequired)
         {
@@ -212,8 +237,13 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         return ProviderFailure();
     }
 
+    private IActionResult AfterSignIn(string? status = null) =>
+        RedirectToPage("/Account", null, new { status },
+            session.HasCommunityDraft(HttpContext) ? "forum-profile" : null);
+
     public async Task<IActionResult> OnPostResetAsync()
     {
+        session.ClearCommunityDraft(HttpContext);
         CancelPendingCode();
         session.ClearFlow(HttpContext);
         await HttpContext.SignOutAsync(ExternalSignIn.CookieScheme);
@@ -240,6 +270,9 @@ public sealed class LoginModel(AccountStore store, SignInMail mail, ExternalSign
         // Input tag helpers also consult ModelState. Private identifiers belong only to the incoming form.
         Email = null;
         Code = null;
+        CommunityProfile = null;
+        ModelState.Remove(nameof(CommunityProfile));
+        HasCommunityDraft = CanDraftCommunityProfile && session.HasCommunityDraft(HttpContext);
         ModelState.Remove(nameof(Email));
         ModelState.Remove(nameof(Code));
         Message = message;

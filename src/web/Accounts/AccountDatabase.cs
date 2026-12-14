@@ -122,7 +122,22 @@ public sealed partial class AccountStore
                               AND (n.nspowner = r.oid OR has_schema_privilege(n.oid, 'CREATE,USAGE WITH GRANT OPTION'))))
             FROM member_private.schema_version v
             JOIN pg_catalog.pg_roles r ON r.rolname = current_user
-            JOIN pg_catalog.pg_database d ON d.datname = current_database();
+            JOIN pg_catalog.pg_database d ON d.datname = current_database()
+            -- Revision 003 keeps the v2 boot marker for application rollback. Require its actual safeguards here.
+            WHERE EXISTS (
+                SELECT 1 FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                WHERE a.attrelid = 'member_private.member_forum_reputation'::regclass
+                  AND a.attname = 'updates_paused' AND a.atttypid = 'integer'::regtype
+                  AND a.attnotnull AND NOT a.attisdropped AND a.attidentity = '' AND a.attgenerated = ''
+                  AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = '0'
+                  AND (SELECT count(DISTINCT pg_catalog.pg_get_expr(c.conbin, c.conrelid))
+                       FROM pg_catalog.pg_constraint c
+                       WHERE c.conrelid = a.attrelid AND c.contype = 'c' AND c.convalidated
+                         AND (pg_catalog.to_jsonb(c)->>'conenforced')::boolean IS NOT FALSE
+                         AND pg_catalog.pg_get_expr(c.conbin, c.conrelid) IN (
+                             '(updates_paused = ANY (ARRAY[0, 1]))', '((updates_paused = 0) OR (lease_token IS NULL))')) = 2
+            );
             """);
         string role;
         using (var row = check.ExecuteReader())

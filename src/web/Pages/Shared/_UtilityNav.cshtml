@@ -1,11 +1,12 @@
 @using HeroesWatch.Web.Pages
 @using HeroesWatch.Web.Accounts
 @inject AccountStore Accounts
+@inject Microsoft.AspNetCore.Mvc.ViewFeatures.IFileVersionProvider FileVersions
 @{
     var currentPage = ViewContext.RouteData.Values["page"] as string;
     var currentUtility = ViewContext.RouteData.Values["utility"] as string;
     var currentHandle = ViewContext.RouteData.Values["handle"] as string;
-    var icons = Url.Content("~/images/utility.svg");
+    var icons = FileVersions.AddFileVersionToPath(Context.Request.PathBase, Url.Content("~/images/utility.svg"));
     var member = MemberSession.CurrentMember(Context, Accounts);
 }
 

@@ -15,7 +15,8 @@ public enum NicknameResult
 
 public sealed record CommunityRosterEntry(string Email, string Handle);
 
-public sealed record CommunityMigration(string Handle);
+internal sealed record AccountConnections(string? PendingInvitation, string? PrivateShortcut,
+    IReadOnlyList<string> LinkedProviders);
 
 public sealed record EmailChallenge(string Token, string Code, string Email, DateTimeOffset ExpiresAt)
 {

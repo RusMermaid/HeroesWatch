@@ -1,16 +1,20 @@
 """Check links and article markup in published Heroes Watch pages."""
 
 import argparse
+import gzip
+import hashlib
 import os
 import re
 import subprocess
 import tempfile
 import time
+from base64 import urlsafe_b64encode
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
 
@@ -122,6 +126,46 @@ class NavigationPage(HTMLParser):
         return [link.attrs.get("href") for link in self.select("a", inside=region)]
 
 
+def check_asset_versions(base_url, home):
+    links = home.select("link")
+    css = next(el.attrs["href"] for el in links if "/css/site.css?v=" in el.attrs.get("href", ""))
+    with urlopen(Request(base_url + css, headers={"Accept-Encoding": "gzip"}), timeout=10) as asset:
+        expect("immutable" in asset.headers.get("Cache-Control", ""), True, "versioned stylesheet cache")
+        expect(asset.headers.get("Content-Encoding"), "gzip", "stylesheet transfer compression")
+        stylesheet = gzip.decompress(asset.read()).decode("utf-8")
+
+    # A stale but well-formed 43-character hash must not pin the new content for a year.
+    path, version = css.split("?v=")
+    stale = ("A" if version[0] != "A" else "B") + version[1:]
+    for url in (path, f"{path}?v={stale}"):
+        with urlopen(base_url + url, timeout=10) as response:
+            expect(response.headers.get("Cache-Control"), "public, max-age=3600", f"{url} can refresh")
+
+    # CSS files do not run through Razor. Keep every checked-in ?v= in sync with its asset.
+    resources = {urljoin(css, value) for value in re.findall(r"""url\(\s*["']?([^"')\s]+)""", stylesheet)}
+    for url in sorted(resources):
+        expect(url.startswith(("/images/", "/fonts/")), True, f"local CSS resource {url}")
+        with urlopen(base_url + url, timeout=10) as response:
+            digest = hashlib.sha256(response.read()).digest()
+            version = urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+            expect(url, url.split("?")[0] + "?v=" + version, "stylesheet resource hash")
+            expect("immutable" in response.headers.get("Cache-Control", ""), True, f"{url} cache")
+
+    preload = next(el for el in links if el.attrs.get("as") == "font" and el.attrs.get("rel") == "preload")
+    expect(preload.attrs["href"] in resources, True, "font preload matches the stylesheet font")
+    expect("crossorigin" in preload.attrs, True, "reuse the font preload")
+    expect(links[0].attrs["href"], css, "request site stylesheet first")
+
+    uses = home.select("use", inside=".utility-nav")
+    expect(len(uses), len(UTILITY), "one icon per utility link")
+    for icon in uses:
+        expect(bool(re.fullmatch(r"/images/utility\.svg\?v=[\w-]{43}#[\w-]+", icon.attrs["href"])),
+               True, "versioned utility sprite with symbol fragment")
+    for source in home.select("source", inside=".masthead-scene"):
+        for candidate in source.attrs["srcset"].split(","):
+            expect("?v=" in candidate.split()[0], True, "versioned masthead source")
+
+
 def check_navigation(base_url):
     def visit(path, heading=None, notice=False):
         with urlopen(base_url + path, timeout=10) as response:
@@ -139,12 +183,8 @@ def check_navigation(base_url):
         return page
 
     home = visit("/")
-    css = next(el.attrs["href"] for el in home.select("link") if "/css/site.css?v=" in el.attrs.get("href", ""))
-    with urlopen(Request(base_url + css, headers={"Accept-Encoding": "gzip"}), timeout=10) as asset:
-        expect("immutable" in asset.headers.get("Cache-Control", ""), True, "versioned stylesheet cache")
-        expect(asset.headers.get("Content-Encoding"), "gzip", "stylesheet transfer compression")
-    with urlopen(base_url + css.split("?")[0], timeout=10) as unversioned:
-        expect("immutable" in unversioned.headers.get("Cache-Control", ""), False, "unversioned asset can refresh")
+    check_asset_versions(base_url, home)
+    thumbnail = None
     if any(link.attrs.get("href") == ARTICLE for link in home.select(".recent-link")):
         thumbnail = next(image.attrs["src"] for image in home.select(".recent-image")
                          if image.attrs.get("src", "").split("?")[0] == "/images/hwwoam-reckoning-thumb.webp")
@@ -178,8 +218,15 @@ def check_navigation(base_url):
             current = [el for el in page.select("a")
                        if el.attrs.get("href") == path and el.attrs.get("aria-current") == "page"]
             expect(bool(current), True, f"{path} current marquee, section, or rail link")
+            if path == "/login":
+                links = [el.attrs["href"].split("?")[0] for el in page.select("link")]
+                expect(links[:3], ["/css/site.css", "/css/accounts.css", "/fonts/cinzel-latin.woff2"],
+                       "request both blocking stylesheets before the font")
             if path in ("/news", "/heroes/3"):
                 expect(ARTICLE in page.hrefs("#main-content"), True, f"{path} opening news story")
+                if thumbnail:
+                    expect(thumbnail in [el.attrs["src"] for el in page.select(".editorial-thumb")],
+                           True, f"{path} reuses the masthead thumbnail")
 
     directory = visit("/boards", "Discussion boards", notice=True)
     expect(directory.hrefs(".board-directory"), list(BOARDS.values()), "board directory")
@@ -223,6 +270,8 @@ def check_navigation(base_url):
     expect(len(article.select(".video-launch", inside=".editorial-feature")), 2, "video launch count")
     expect([el.attrs["href"] for el in article.select(".video-external", inside=".editorial-feature")],
            list(VIDEOS.values()), "external video fallbacks")
+    for poster in article.select("img", inside=".video-launch"):
+        expect("?v=" in poster.attrs["src"], True, "versioned video poster")
     expect(len(article.select("iframe", inside=".editorial-feature")), 0, "load players on demand")
     expect(len(article.select(".editorial-video--short", inside=".editorial-feature")), 1,
            "one portrait video")

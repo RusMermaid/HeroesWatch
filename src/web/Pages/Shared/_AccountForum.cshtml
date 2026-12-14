@@ -1,0 +1,104 @@
+@using HeroesWatch.Web.Accounts
+@model HeroesWatch.Web.Pages.AccountModel
+@{
+    var saved = Model.SavedCommunityHandle;
+    var approved = Model.CommunityHandle;
+    var reputation = Model.Reputation;
+    var followed = reputation.FollowedHandle;
+    var reading = AccountStore.CanImportForumReputation(followed) ? reputation.Forum : null;
+    var source = AccountStore.CanImportForumReputation(followed) ? reading?.Handle ?? followed : null;
+    var verified = source is not null && AccountStore.CompareForumHandles(source, Model.CommunityHandle) == 0;
+    var privateReading = source is not null && (!verified || reputation.PublicForumReputationHidden || reading is { IsAuthenticated: false });
+    var alternatives = Model.ReputationSources.Where(name => AccountStore.CompareForumHandles(name, source) != 0);
+    var edit = saved is not null || approved is not null;
+    var open = Model.HasCommunityDraft || Model.CommunityError is not null;
+}
+
+<section class="account-forum" id="forum-profile" aria-label="Heroes Community">
+    <partial name="_CommunityBrand" />
+    @if (approved is not null)
+    {
+        if (!AccountStore.CanImportForumReputation(approved))
+        {
+            <p class="account-hint">Verified forum profile linked.</p>
+        }
+        else if (AccountStore.CompareForumHandles(approved, source) != 0)
+        {
+            <p class="forum-verified">Verified profile
+                <a class="account-verified-community" href="@ForumReputationSnapshot.ProfileUrl(approved)"
+                   rel="noreferrer" referrerpolicy="no-referrer" dir="auto">@approved</a>
+            </p>
+        }
+    }
+    else if (Model.PendingCommunityHandle is { } invitation)
+    {
+        <form method="post" asp-page-handler="ClaimCommunity" class="forum-source">
+            @if (AccountStore.CanImportForumReputation(invitation))
+            {
+                <bdi>@invitation</bdi>
+            }
+            <button class="account-action account-plate" type="submit">Link forum profile</button>
+        </form>
+    }
+
+    @if (source is not null)
+    {
+        <div class="forum-source">
+            <span>
+                <a class="account-reputation-profile @(verified ? "account-verified-community" : null)"
+                   href="@ForumReputationSnapshot.ProfileUrl(source)" rel="noreferrer" referrerpolicy="no-referrer" dir="auto">@source</a>
+                @if (privateReading)
+                {
+                    <span class="account-hint">Private</span>
+                }
+            </span>
+            <div class="account-controls">
+                @if (Model.CanRefreshReputation)
+                {
+                    <form method="post" asp-page-handler="RefreshReputation">
+                        <button class="account-text-button" type="submit">Refresh</button>
+                    </form>
+                }
+                <form method="post" asp-page-handler="@(reputation.UpdatesPaused ? "ResumeReputation" : "PauseReputation")">
+                    <input type="hidden" name="handle" value="@source">
+                    <button class="account-text-button" type="submit">@(reputation.UpdatesPaused ? "Resume updates" : "Stop updates")</button>
+                </form>
+            </div>
+        </div>
+    }
+    @if (AccountStore.CanImportForumReputation(Model.CommunityHandle))
+    {
+        var hidden = reputation.PublicForumReputationHidden;
+        <form class="account-visibility" id="forum-reputation-visibility" method="post" asp-page-handler="SetForumReputationVisibility">
+            <input type="hidden" name="visible" value="@(hidden ? "true" : "false")">
+            <button class="account-text-button" type="submit">@(hidden ? "Show on public profile" : "Hide from public profile")</button>
+        </form>
+    }
+    <div class="account-bookmark">
+        @if (saved is not null && AccountStore.CanImportForumReputation(saved) &&
+            AccountStore.CompareForumHandles(saved, approved) != 0 && AccountStore.CompareForumHandles(saved, source) != 0)
+        {
+            <p class="forum-verified">Private shortcut
+                <a href="@ForumReputationSnapshot.ProfileUrl(saved)" rel="noreferrer" referrerpolicy="no-referrer" dir="auto">@saved</a>
+            </p>
+        }
+        @foreach (var candidate in alternatives)
+        {
+            <form method="post" asp-page-handler="FollowReputation">
+                <input type="hidden" name="handle" value="@candidate">
+                <button class="account-text-button" type="submit">@(source is null ? "Check reputation for" : "Switch reputation to") <bdi>@candidate</bdi></button>
+            </form>
+        }
+        @if (edit)
+        {
+            <details class="account-edit" open="@open">
+                <summary>@(saved is null ? "Add a private shortcut" : "Edit shortcut")</summary>
+                <partial name="_ForumProfileForm" model="Model" />
+            </details>
+        }
+        else
+        {
+            <partial name="_ForumProfileForm" model="Model" />
+        }
+    </div>
+</section>
