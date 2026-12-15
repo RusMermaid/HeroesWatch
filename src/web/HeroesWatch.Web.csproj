@@ -11,7 +11,7 @@
   <ItemGroup>
     <PackageReference Include="AngleSharp" Version="1.11.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
-    <PackageReference Include="Npgsql" Version="10.0.4" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
     <!-- Keep the SQLite migration and rollback tools on a native build with the 3.54.0 security fixes. -->
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
     <InternalsVisibleTo Include="HeroesWatch.ReputationChecks" />
