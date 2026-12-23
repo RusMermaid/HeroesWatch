@@ -59,6 +59,7 @@ def nginx(directory, origin):
         config = config.replace(f"{LOCAL}:5080", f"{LOCAL}:{origin}")
         config = config.replace("/var/log/nginx/heroeswatch", str(directory))
         config = config.replace("/var/lib/heroeswatch-acme", str(directory))
+        config = config.replace("/var/lib/heroeswatch-search", str(directory / "verification"))
         assert set(re.findall(r"\blisten\s+(\S+?)[;\s]", config)) == {f"{LOCAL}:{clear}", f"{LOCAL}:{edge}"}
         assert re.findall(r"\bproxy_pass\s+(\S+);", config) == [f"http://{LOCAL}:{origin}"]
         (directory / "nginx.conf").write_text("""
@@ -124,6 +125,17 @@ def check(directory, clear, edge):
             if channel is None:
                 conn.close()
 
+    verification = directory / "verification"
+    verification.mkdir()
+    for name, kind in (("google" + "0" * 16 + ".html", "text/html"), ("1" * 32 + ".txt", "text/plain")):
+        path = "/" + name
+        request(path, status=404)
+        (verification / name).write_text(path)
+        assert request(path).headers.get_content_type() == kind
+        request(path, "HEAD")
+        request(path, "POST", status=405)
+    (verification / "unrelated.txt").write_text("Private fixture")
+    request("/unrelated.txt")  # The application, not the verification directory, must serve this path.
     challenge = "/.well-known/acme-challenge/sample"
     (directory / challenge[1:]).parent.mkdir(parents=True)
     (directory / challenge[1:]).write_text("test")
