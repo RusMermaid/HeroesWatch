@@ -51,7 +51,7 @@ public sealed class IndexModel : PageModel
             Articles = EditorialCatalog.Recent;
         }
 
-        ViewData["Title"] = Heading;
+        ViewData["Title"] = section is null && version is null ? "Latest Heroes of Might and Magic news" : Heading;
         ViewData["EditorialSection"] = Section;
         ViewData["GameNumber"] = SelectedGame?.Number;
         return Page();

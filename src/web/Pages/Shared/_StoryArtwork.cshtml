@@ -1,0 +1,13 @@
+@using HeroesWatch.Web.Reading
+@inject Microsoft.AspNetCore.Mvc.ViewFeatures.IFileVersionProvider Versions
+@model EditorialArticle
+@{
+    var square = Model.ImageWidth == Model.ImageHeight;
+    string Source(string image) => Versions.AddFileVersionToPath(Context.Request.PathBase, Url.Content("~" + image));
+    var candidates = Model.SmallImage is { } small
+        ? $"{Source(small)} {(square ? 512 : 768)}w, {Source(Model.Image)} {Model.ImageWidth}w"
+        : null;
+}
+<img class="editorial-image" src="@Source(Model.Image)" width="@Model.ImageWidth" height="@Model.ImageHeight"
+     srcset="@candidates" sizes="@(square ? "(max-width: 40rem) 70vw, 248px" : "(max-width: 58rem) 94vw, 52vw")"
+     alt="@Model.ImageAlt">

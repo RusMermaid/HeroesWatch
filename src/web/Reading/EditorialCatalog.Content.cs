@@ -4,10 +4,14 @@ public static partial class EditorialCatalog
 {
     private static IReadOnlyList<EditorialArticle> Entries =>
     [
+        Dragons, GogWinterSale, SteamWinterSale,
         new(
             Slug: "day-of-reckoning-gameplay-showcase",
             Title: "DoR reveals Palace and Forge",
             Category: "News",
+            Kicker: "Day of Reckoning",
+            ShortTitle: "Palace and Forge",
+            SearchDescription: "See Palace’s town screen and Forge’s Foot Soldiers in two official Heroes III: Day of Reckoning videos, alongside the team’s earlier unit preview.",
             PublishedOn: new DateOnly(2026, 11, 29),
             Summary: "The Day of Reckoning team released the first gameplay showcase for its Heroes III fan expansion on 21 November. In just under ten minutes we see the Snow Elves at home in Palace and Forge’s army fighting on the polluted Barrens.",
             Image: "/images/hwwoam-reckoning.webp",

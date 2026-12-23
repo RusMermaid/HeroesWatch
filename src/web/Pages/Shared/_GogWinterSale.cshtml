@@ -1,0 +1,30 @@
+@using HeroesWatch.Web.Reading
+@model EditorialArticle
+@{
+    var video = Model.Videos![0];
+}
+<partial name="_SaleIntro" model="Model" />
+
+<h2>Nine games for less than the first six</h2>
+<p>The <a href="https://www.gog.com/en/game/might_magic_bundle">Might &amp; Magic Bundle</a> includes the entire 6-Pack Limited Edition plus VII, VIII and IX. You get <i>World of Xeen</i>, <i>The Mandate of Heaven</i> and even the bonus adventure <i>Swords of Xeen</i>.</p>
+<partial name="_WinterPrices" model='("Might and Magic RPGs and Crusaders on GOG", WinterSale.GogAdventures)' />
+<p>Buying the 6-Pack, VII, VIII and IX separately costs €8.36. The bundle saves <strong>€4.57</strong>. Even if you only came for <i>The Mandate of Heaven</i>, it beats the €4.99 six-pack.</p>
+<p>Already own the first six? The last three cost €3.37 together. Check your signed-in bundle price first. GOG lowers it for games already in your library.</p>
+<p>For €0.99, <i>Day of the Destroyer</i> takes you to Jadame. Create a Minotaur or a Vampire, then recruit a Dragon to go dungeon crawling with you. <i>Crusaders of Might and Magic</i> follows Drake into battle against the Legion of the Fallen. That one sits outside both bundles.</p>
+
+<h2>Tarnum’s eight campaigns</h2>
+<p>Heroes III: Complete includes <i>Armageddon’s Blade</i> and <i>The Shadow of Death</i>. If you’ve already played both, <a href="https://www.gog.com/en/game/heroes_chronicles_all_chapters">Heroes Chronicles: All Chapters</a> follows Tarnum all the way to the Fiery Moon. You can play all eight campaigns without owning Heroes III. Together, Complete and Chronicles cost <strong>€9.54</strong>.</p>
+<partial name="_WinterPrices" model='("Heroes games and collections on GOG", WinterSale.GogHeroes)' />
+<p>The Heroes V bundle includes <i>Hammers of Fate</i> and <i>Tribes of the East</i>. With Heroes III: Complete, that’s €13.70 for the same two games and four expansions that cost <a asp-page="/Article" asp-route-slug="@EditorialCatalog.SteamSlug">€9.96 on Steam</a>.</p>
+<p>Add Heroes II: Gold and you’re at €18.69. At that point, another <strong>€2.86</strong> gets you the original Heroes, Heroes IV and all eight Chronicles campaigns through the <a href="https://www.gog.com/en/game/heroes_bundle">Heroes bundle</a>.</p>
+<p>All six listings come to €33.22 separately. At €21.55, the bundle saves you €11.67 if you own none of them.</p>
+
+<h2>Don’t forget Horn of the Abyss!</h2>
+<p>For €4.55 you can take Queen Catherine home to Erathia and still have whole new factions to try once you’ve finished her campaign. GOG offers <a href="https://www.gog.com/en/game/heroes_of_might_and_magic_iii_horn_of_the_abyss">Horn of the Abyss</a> as a free download for owners of Heroes III: Complete. The fan expansion has its own listing, so add it to your library after picking up Complete.</p>
+<partial name="_EditorialVideo" model="(video, video.Poster, string.Empty, false)" />
+<p>The HotA Crew has added three towns to explore. Sail with the pirates of Cove, recruit mechanical troops in Factory or try the snowbound Bulwark, which arrived after GOG made the trailer.</p>
+
+<h2>Taking the games home</h2>
+<p>Download the offline installers and keep a copy for your next PC. You can install and play these games without an online activation check or the GOG Galaxy app. GOG also maintains Heroes III: Complete, Heroes II: Gold and Heroes Chronicles through its <a href="https://www.gog.com/pressroom/heroes-of-might-and-magic-2-heroes-chronicles-and-a-legendary-crystal/">Preservation Program</a>.</p>
+<p>Our pick under €10 is still the €8.34 pairing. Spend an evening taking turns at one computer in a Heroes III hotseat match. Then fire up <i>Might and Magic VII</i> and walk into Castle Gryphonheart yourself.</p>
+<p class="editorial-source"><a href="@Model.SourceUrl">GOG Winter Sale</a> · <a asp-page="/Article" asp-route-slug="@EditorialCatalog.SteamSlug">Compare the Steam deals</a></p>

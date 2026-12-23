@@ -1,0 +1,34 @@
+@using HeroesWatch.Web.Reading
+@model EditorialArticle
+@{
+    var video = Model.Videos![0];
+}
+<partial name="_SaleIntro" model="Model" />
+
+<h2>Which Heroes III?</h2>
+<p>If you remember recruiting Phoenixes in Conflux or following Sandro’s rise to power, pick the <a href="https://store.steampowered.com/app/4921760/">€2.49 original</a>. It includes <i>Armageddon’s Blade</i>, <i>The Shadow of Death</i> and the random map generator.</p>
+<p>The €3.74 HD Edition gives Queen Catherine’s campaign to reclaim Erathia a widescreen makeover, but it covers only <i>The Restoration of Erathia</i>. Swap it into our €9.96 shopping basket and you’ll pay €11.21 for two fewer expansions.</p>
+
+<partial name="_WinterPrices" model='("Heroes games and expansions on Steam", WinterSale.SteamHeroes)' />
+
+<h2>Back to Ashan for €7.47</h2>
+<p>For the full story, start with the six campaigns of Heroes V, then play <i>Hammers of Fate</i> and finish with <i>Tribes of the East</i>. Each costs €2.49. You’ll need the Steam version of the base game to play <i>Hammers</i>, which brings the Dwarves and their rune magic to Ashan.</p>
+<p>Only have time for a few skirmishes? You can play <a href="https://store.steampowered.com/app/15370/">Tribes of the East</a> on its own. You get the Orcs of Stronghold and alternative creature upgrades for every faction. Playing Haven? Turn your Archers into Marksmen who ignore enemy Defence up close, or Crossbowmen who shoot across the battlefield without a range penalty.</p>
+
+<h2>Remember racing for resources on Beltway?</h2>
+<p>You can now play the Heroes II map in Olden Era! The <a asp-page="/Article" asp-route-slug="@EditorialCatalog.DragonsSlug">17 December update</a> also brought back the sprawling <i>Tale of Two Lands</i> from Heroes III and added four new Tier 8 dragons.</p>
+<p>For a holiday match with a friend, try joining forces against the computer on Beltway. Here’s Unfrozen showing how to <a href="https://www.youtube.com/watch?v=9KG2oKJkxnA&amp;t=106s" data-chapter="106">form an alliance</a> and <a href="https://www.youtube.com/watch?v=9KG2oKJkxnA&amp;t=150s" data-chapter="150">ask your ally for resources</a>.</p>
+<partial name="_EditorialVideo" model="(video, video.Poster, string.Empty, false)" />
+<p>Is Olden Era worth €29.19? We’d pick it for the maps and team play. It’s still in Early Access. If you want a finished campaign from start to finish, Heroes V is the safer buy.</p>
+
+<h2>Where the bundles save you money</h2>
+<p>The <a href="https://store.steampowered.com/bundle/5584/Heroes_of_Might_and_Magic_Collection/">Heroes of Might and Magic Collection</a> costs <strong>€15.95</strong> for Heroes V, both expansions, Heroes VI and Heroes VII Deluxe. Those five cost €19.95 at their individual sale prices, so the bundle saves another €4.</p>
+<p>Buying Heroes VI for a holiday multiplayer session? <a href="https://www.ubisoft.com/en-us/help/might-and-magic-heroes-6/gameplay/article/availability-of-online-features-in-might-and-magic-heroes-vi/000106804">Ubisoft confirms</a> that local multiplayer still works. The official online servers have closed.</p>
+<p>The Collection leaves out <i>Trial by Fire</i>, the €7.49 standalone Heroes VII expansion that brings back the Dwarves of Fortress. If you want the main game too, <a href="https://store.steampowered.com/sub/117928/">Heroes VII Complete Edition</a> costs <strong>€12.49</strong>. That’s €2.50 more than Deluxe and €4.99 less than buying Deluxe and <i>Trial by Fire</i> separately. You get Heroes III HD as well.</p>
+
+<h2>How much to kick an Orc off a cliff?</h2>
+<partial name="_WinterPrices" model='("Might and Magic action, role-playing and puzzle games on Steam", WinterSale.SteamAdventures)' />
+<p>€1.24! <a href="https://www.pcgamer.com/great-moments-in-pc-gaming-climbing-the-orc-cliffs-in-dark-messiah/">Dark Messiah</a> is the cheapest game on our list. Arkane gives you swords, spells and stealth, but once you reach the cliffs, a well-placed kick can do more to an Orc than any of them.</p>
+<p>For a more traditional dungeon crawl, <i>Might &amp; Magic X – Legacy</i> puts you in charge of four adventurers exploring the Agyn Peninsula after the events of Heroes VI. Steam also lists <i>Might &amp; Magic VI: The Mandate of Heaven</i> among the Digital Deluxe extras.</p>
+<p><i>Clash of Heroes</i> takes place 40 years before Heroes V. Its five protagonists fight their way across Ashan in puzzle battles where lining up the right troops is only half the challenge. You also have to time their attacks to break through the enemy’s defences.</p>
+<p class="editorial-source">After the older RPGs? <a asp-page="/Article" asp-route-slug="@EditorialCatalog.GogSlug">GOG has the first nine for €3.79.</a></p>

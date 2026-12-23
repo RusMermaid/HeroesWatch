@@ -14,11 +14,21 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 
 ARTICLE = "/articles/day-of-reckoning-gameplay-showcase"
+DRAGONS = "/articles/olden-era-mega-dragons-update-0-82-24"
+GOG_SALE = "/articles/might-and-magic-gog-winter-sale-2026"
+STEAM_SALE = "/articles/might-and-magic-steam-winter-sale-2026"
+# Expected publication order, day and installment numbers, independent of the catalog.
+STORIES = {
+    DRAGONS: ("2026-12-23", (8,)),
+    GOG_SALE: ("2026-12-23", (1, 2, 3, 4, 5)),
+    STEAM_SALE: ("2026-12-23", (3, 5, 6, 7, 8)),
+    ARTICLE: ("2026-11-29", (3,)),
+}
 GAMES = dict(zip(
     ("Heroes I", "Heroes II", "Heroes III", "Heroes IV", "Heroes V", "Heroes VI",
      "Heroes VII", "Olden Era"),
@@ -166,6 +176,41 @@ def check_asset_versions(base_url, home):
             expect("?v=" in candidate.split()[0], True, "versioned masthead source")
 
 
+def check_feed(page, path, expected):
+    links = [href for href in page.hrefs("#main-content") if href and href.startswith("/articles/")]
+    expect(links, expected, f"{path} distinct stories in editorial order")
+    dates = [el.attrs["datetime"] for el in page.select("time", inside=".editorial-meta")]
+    expect(dates, [STORIES[story][0] for story in expected], f"{path} publication dates")
+    expect(len(page.select(".editorial-summary", inside="#main-content")), len(expected), f"{path} summaries")
+    expect(len(page.select(".editorial-body") + page.select(".illustrated-story")), 0, f"{path} previews only")
+
+
+def check_story_links(base_url, page, path, games):
+    expect(page.hrefs(".editorial-breadcrumb"), ["/", "/news"], f"{path} breadcrumb links")
+    expect(page.hrefs(".editorial-meta"), [f"/heroes/{number}" for number in games], f"{path} game links")
+    links = page.hrefs(".editorial-feature")
+    required = {DRAGONS: {STEAM_SALE}, GOG_SALE: {STEAM_SALE}, STEAM_SALE: {GOG_SALE, DRAGONS}}
+    expect(required.get(path, set()).difference(links), set(), f"{path} missing related stories")
+    for href in links:
+        expect(bool(href), True, f"{path} link destination")
+        link = urlsplit(urljoin(path, href))
+        if link.netloc or link.scheme:
+            continue
+        if link.path.startswith("/images/"):
+            with urlopen(Request(urljoin(base_url + path, href), method="HEAD"), timeout=10) as image:
+                expect(image.status, 200, f"{path} full-sized artwork")
+                expect(image.headers.get_content_type().startswith("image/"), True, f"{path} artwork type")
+        else:
+            expect(link.path in STORIES or link.path in GAMES.values() or link.path in EDITORIAL.values(),
+                   True, f"{path} known internal destination {href}")
+            if link.fragment:
+                target = page
+                if link.path != path:
+                    with urlopen(base_url + link.path, timeout=10) as response:
+                        target = NavigationPage(response.read().decode())
+                expect(len(target.select("#" + link.fragment)), 1, f"{path} internal anchor {href}")
+
+
 def check_navigation(base_url):
     def visit(path, heading=None, notice=False):
         with urlopen(base_url + path, timeout=10) as response:
@@ -184,6 +229,12 @@ def check_navigation(base_url):
 
     home = visit("/")
     check_asset_versions(base_url, home)
+    check_feed(home, "/", list(STORIES))
+    expect(home.hrefs(".lead-story"), [next(iter(STORIES))], "home lead opens the latest story")
+    titles = {}
+    recent = home.hrefs(".carousel-slide")
+    expect(len(recent), len(home.select(".carousel-slide")), "one destination per slide")
+    expect(recent, list(STORIES)[:5], "latest five or fewer published articles in order")
     thumbnail = None
     if any(link.attrs.get("href") == ARTICLE for link in home.select(".recent-link")):
         thumbnail = next(image.attrs["src"] for image in home.select(".recent-image")
@@ -222,11 +273,19 @@ def check_navigation(base_url):
                 links = [el.attrs["href"].split("?")[0] for el in page.select("link")]
                 expect(links[:3], ["/css/site.css", "/css/accounts.css", "/fonts/cinzel-latin.woff2"],
                        "request both blocking stylesheets before the font")
-            if path in ("/news", "/heroes/3"):
-                expect(ARTICLE in page.hrefs("#main-content"), True, f"{path} opening news story")
-                if thumbnail:
-                    expect(thumbnail in [el.attrs["src"] for el in page.select(".editorial-thumb")],
-                           True, f"{path} reuses the masthead thumbnail")
+            if regions is GAMES:
+                number = int(path.rsplit("/", 1)[1])
+                check_feed(page, path, [story for story, (_, games) in STORIES.items() if number in games])
+            elif regions is EDITORIAL:
+                check_feed(page, path, list(STORIES) if path == "/news" else [])
+                if path == "/news":
+                    titles = {el.attrs["href"]: el.text for el in page.select("a", inside=".editorial-item-title")}
+                    expect(list(titles), list(STORIES), "all news stories have linked headlines")
+                    expect([el.attrs["aria-label"] for el in home.select(".recent-link")],
+                           [titles[story] for story in recent], "news headlines match carousel labels")
+            if thumbnail and path in ("/news", "/heroes/3"):
+                expect(thumbnail in [el.attrs["src"] for el in page.select(".editorial-thumb")],
+                       True, f"{path} reuses the masthead thumbnail")
 
     directory = visit("/boards", "Discussion boards", notice=True)
     expect(directory.hrefs(".board-directory"), list(BOARDS.values()), "board directory")
@@ -242,21 +301,16 @@ def check_navigation(base_url):
             expect(error.code, 404, missing)
             error.close()
 
-    slides = home.select(".carousel-slide")
-    feed = [el.attrs["href"] for el in home.select("a", inside="#main-content")
-            if el.attrs.get("href", "").startswith("/articles/")]
-    recent = [el.attrs["href"] for el in home.select("a", inside=".carousel-slide")]
-    expect(len(recent), len(slides), "one destination per slide")
-    expect(len(set(feed)), len(feed), "distinct published articles")
-    expect(recent, feed[:5], "latest five or fewer published articles in order")
-    expect(bool(recent), True, "at least the opening published article")
-    for path in recent:
-        page = visit(path)
-        expect(bool(page.select(".editorial-feature")), True, f"{path} full published article")
+    details = {}
+    for path, (published, games) in STORIES.items():
+        page = visit(path, titles[path])
+        expect(len(page.select(".editorial-feature")), 1, f"{path} full published article")
+        expect([el.attrs["datetime"] for el in page.select("time", inside=".editorial-meta")],
+               [published], f"{path} publication date")
+        check_story_links(base_url, page, path, games)
+        details[path] = page
 
-    article = visit(ARTICLE)
-    expect([el.attrs["datetime"] for el in article.select("time", inside="#main-content")],
-           ["2026-11-29"], "opening article publication date")
+    article = details[ARTICLE]
     article_links = article.hrefs(".editorial-feature")
     expect(COMPARISON_VIDEO in article_links, True, "earlier footage linked from the article")
     expect(SHOWCASE_ANNOUNCEMENT in article_links, True, "official announcement linked from the article")
@@ -335,7 +389,10 @@ def site_arguments(description):
 
 
 if __name__ == "__main__":
-    parser = site_arguments(__doc__)
-    with site_url(parser.parse_args()) as base_url:
+    from search_discovery import check_search_discovery
+
+    args = site_arguments(__doc__).parse_args()
+    with site_url(args) as base_url:
         check_navigation(base_url)
-    print("Verified editorial, utility, installment, media, lore, discussion, and article routes.")
+        check_search_discovery(base_url, args.published)
+    print("Verified navigation, article archives, search metadata, sitemap and robots.txt.")

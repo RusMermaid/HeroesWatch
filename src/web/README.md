@@ -4,6 +4,14 @@ Heroes Watch is a C# ASP.NET Core Razor Pages fan portal. Latest (`/`) opens wit
 
 The Installments rail opens game-specific feeds at `/heroes/1` through `/heroes/8`. Olden Era uses the catalog code `HOMM8` and the route `/heroes/8`. Worlds & Lore opens at `/lore` and discussion categories at `/boards`. Other Platforms (`/platforms`) lists community resources. Unfinished services have individual status pages. `/healthz` returns `Healthy`.
 
+## Reading and publishing news
+
+The masthead shows up to three stories at once. Scroll the wheel, swipe vertically or focus a story and use the arrow keys to browse. Enter opens the focused story. Hover and focus suspend rotation, and manual turns pause it. Space toggles rotation. A reduced-motion preference starts the carousel paused.
+
+Give every published story a stable slug, publication date, descriptive cover and short masthead headline. Register it in `Reading/EditorialCatalog.Content.cs`. Simple articles use the report template. Illustrated stories select a Razor partial in `Pages/Shared`. Use the original release date for the story and keep event deadlines, sale regions and price checks in its copy. Each still and video chapter needs a working link with JavaScript off.
+
+The public catalog drives the canonical URLs, sharing previews, article metadata and `/sitemap.xml`. The sitemap keeps article covers and includes Google News fields for news from today and yesterday in UTC. `/robots.txt` advertises the same sitemap. Submit it once per property. Keep ownership verification files outside the repository and release, as described in the [deployment guide](deploy/README.md). Check a published build with `python3 tests/game_navigation.py <publish-directory>` and the [browser suite](tests/browser_checks.py) before release.
+
 ## Member accounts
 
 Open `/login` to use a configured sign-in method. An email code works once in the requesting browser and expires after five minutes. A Google or Yandex handoff, including any subsequent email proof, shares one five-minute deadline. The member cookie persists across browser restarts and expires after 24 hours without recognised site activity.

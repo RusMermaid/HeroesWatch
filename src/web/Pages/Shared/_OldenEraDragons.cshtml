@@ -1,0 +1,109 @@
+@using HeroesWatch.Web.Reading
+@inject Microsoft.AspNetCore.Mvc.ViewFeatures.IFileVersionProvider Versions
+@model EditorialArticle
+@{
+    var video = Model.Videos![0];
+}
+<p class="editorial-summary">@Model.Summary</p>
+<figure class="story-figure">
+    <a class="story-zoom" href="@Versions.AddFileVersionToPath(Context.Request.PathBase, Url.Content("~" + Model.Image))" aria-label="Open the full dragon line-up">
+        <partial name="_StoryArtwork" model="Model" />
+    </a>
+    <figcaption>Fata Morgana, the Temporal Dragon, the Mystic Dragon and the Frost Dragon.
+        <a href="https://www.youtube.com/watch?v=4tps3_gTe9Q&amp;t=410s" data-chapter="410">Unfrozen 6:50</a>
+    </figcaption>
+</figure>
+<p>In 1999, <a href="https://heroes-hub.eu/en/heroes-3/heroes/dracon/">Dracon</a> hunted Crystal, Rust, Faerie and Azure Dragons in <i>Armageddon’s Blade</i>. Twenty-seven years later, four new neutral dragons join the Lich Dragon in Jadame.</p>
+<p>The <a href="@Model.SourceUrl">17 December update, 0.82.24</a>, also brings back maps from Heroes II and III, adds 12 Mythical artifacts and lets friends generate maps together. At level 8, every hero faces a new choice.</p>
+<nav class="story-sections" aria-label="In the update">
+    <a href="#dragons">Dragon lairs</a>
+    <a href="#video">Video</a>
+    <a href="#talents">Elite Classes</a>
+    <a href="#maps">Maps</a>
+    <a href="#artifacts">Artifacts</a>
+    <a href="#hotseat">Hotseat</a>
+</nav>
+
+<h2 id="dragons">Bring 30,000 gold</h2>
+<p>Find a lair on a random map, defeat its guards and pay up. The guards return weekly and grow stronger each time you beat them.</p>
+<dl class="dragon-lairs">
+    <dt><a href="https://www.oldenera.gg/units/mirage-dragon">Fata Morgana</a> <span>Cavern of Illusions</span></dt>
+    <dd>It poisons enemies and copies creatures. Wipe out the stack and a mirage takes its place, as large as the original stack was at the start of battle.</dd>
+    <dt><a href="https://www.oldenera.gg/units/time-dragon">Temporal Dragon</a> <span>Temporal Rift</span></dt>
+    <dd>It defers damage until the next round, can recover lost health and can end a round before slower stacks act.</dd>
+    <dt><a href="https://www.oldenera.gg/units/magic-dragon">Mystic Dragon</a> <span>Elemental Cave</span></dt>
+    <dd>Choose from Storm, Earth, Fire and Ice magic. Freeze one stack or send lightning jumping between targets.</dd>
+    <dt><a href="https://www.oldenera.gg/units/rage-dragon">Frost Dragon</a> <span>Vale of Wrath</span></dt>
+    <dd>Once it wipes out a whole stack, it goes berserk. The closest unit in reach takes the next hit, even if it’s yours.</dd>
+</dl>
+<partial name="_UpdateStill" model='("mystic-dragon", "The yellow hexes show the area targeted by the Mystic Dragon.", 481, 1536, 864)' />
+<p>Playing Sprint? The <a href="https://store.steampowered.com/news/app/3105440/view/592949910321497904">21 December hotfix</a> temporarily took the new lairs and Mythical artifacts out of that template.</p>
+
+<aside class="dragon-history" aria-labelledby="megadragon">
+    <figure>
+        <a href="https://heroes-hub.eu/en/heroes-4/creatures/mega-dragon/">
+            <img src="~/images/winter-2026/megadragon.png" asp-append-version="true" loading="lazy"
+                 width="222" height="225" alt="The wingless green Megadragon with a gold belly from Heroes IV">
+        </a>
+        <figcaption>Heroes IV · <a href="https://heroes-hub.eu/en/heroes-4/creatures/mega-dragon/">Heroes Atlas</a></figcaption>
+    </figure>
+    <h2 id="megadragon">Remember the green one?</h2>
+    <p>Heroes IV gave us an actual Megadragon in <i>Winds of War</i>. That enormous green beast had no wings, 1,000 hit points and a breath attack that could catch several stacks in a single sweep.</p>
+    <p>Heroes VI had <a href="https://heroes-hub.eu/en/heroes-6/creatures/daughter-of-malassa/">the Daughter of Malassa</a> as a boss. In Heroes VII, Sylvan’s <a href="https://www.gamepressure.com/mightandmagicheroes7/sylvan-units/z77d75">Green Dragon upgraded to an Emerald Dragon</a>. Neither Heroes VI nor VII had a creature called the Megadragon. “Mega Dragons” is our nickname for the four newcomers. Unfrozen calls them Tier 8 neutrals.</p>
+</aside>
+
+<h2 id="video">The December update in action</h2>
+<partial name="_EditorialVideo" model="(video, video.Poster, string.Empty, false)" />
+
+<h2 id="talents">No more waiting for that fifth skill</h2>
+<p>The old route to an Elite Class meant raising five particular skills to Expert. If the fifth never appeared, you could spend half the map developing a hero you never wanted.</p>
+<p>Now each hero can learn three Talents from a pool of 20. A Talent gives you a bonus immediately. Learn the right pair for your hero and you unlock an Elite Class. Each hero can have only one.</p>
+<p>At levels <strong>8 and 18</strong>, choose one of three Talents. Still have a slot open? From level 30 to 39, there’s a 50% chance that a Talent takes one of the skill slots on offer. From 40 to 49 you’re offered one every level. Level 50 gives you a final choice of three.</p>
+<partial name="_UpdateStill" model='("elite-classes", "Temple and Necropolis each have four Elite Classes. Look for Paragon on the far left.", 234, 1536, 864)' />
+<p>Take a Temple Might hero. Warrior raises Attack by 10%. Custodian adds 10% to Defense. Learn both and you become a <strong>Paragon</strong>. Your creatures always deal their maximum damage and take the minimum in return.</p>
+<p>There are <a href="https://www.oldenera.gg/news/olden-era-elite-classes-guide">24 Elite Classes</a> across six factions. Each faction has one for Might heroes, one for Magic heroes and two for either. Hive is the exception. Both hero types can unlock any of its four classes. Click the class icon in the hero window to check the pairs available to you.</p>
+
+<h3>When one Heroic Strike kills 16 creatures</h3>
+<p>Combat loses the free Heroic Strike from Effortless Strike. Its replacement, Execution, finishes a stack if a Heroic Strike leaves it at 15% or less of its starting size.</p>
+<p>Suppose 100 creatures entered the battle and 16 remain. A strike that kills just one leaves 15, so Execution wipes out the rest. Try the same strike with 17 left and 16 survive.</p>
+
+<h2 id="maps">Beltway, Tale of Two Lands and a new Schism story</h2>
+<p>Beltway returns from Heroes II. Its resource-rich corners reward early exploration, whether you play a free-for-all or team up against the computer. For a longer game, <i>Tale of Two Lands</i> from Heroes III takes you back to Varesburg, with two rival continents and islands to explore on an XL map.</p>
+<partial name="_UpdateStill" model='("returning-maps", "Three landscapes from the two returning maps and the new Schism scenario.", 299, 1536, 864)' />
+<p>On the new medium-sized scenario <i>Ghost of the Past</i>, Sister Keiri’s quest reveals more of Schism’s history. Unfrozen also added two cinematics to Act I and more recruits to Garner Hills, the opening campaign mission.</p>
+
+<h2 id="artifacts">An extra 24 points in every attribute</h2>
+<p>Four pieces make up the Divine Chosen One set. The Blade, Shield, Armor and Boots of Divinity each add six points to Attack, Defense, Spell Power and Knowledge. Wear all four and that’s 24 extra points in each attribute.</p>
+<partial name="_UpdateStill" model='("divine-chosen-one", "Kestrel wears all four pieces of Divine Chosen One. The tooltip shows the Armor of Divinity.", 527, 1536, 864)' />
+<p>The set adds your hero’s Attack plus Spell Power to every friendly creature’s Attack, and the hero’s Defense plus Knowledge to each creature’s Defense.</p>
+<p>One ring worth keeping for a difficult fight is the <strong>Ring of Power</strong>. Both heroes’ base attributes fall to zero for the battle. If the opposing hero has a huge advantage, giving up your own may be a bargain.</p>
+<details class="artifact-list">
+    <summary>The other seven new Mythical artifacts</summary>
+    <dl>
+        <dt>Otherworldly Artifact</dt><dd>Every creature’s Initiative falls to zero. Speed decides who moves first.</dd>
+        <dt>Cloak of Invisibility</dt><dd>Hides your stacks’ size and health from your opponent.</dd>
+        <dt>Illusionist’s Ring</dt><dd>Each stack starts combat with 20% extra temporary creatures.</dd>
+        <dt>Great Old Blood</dt><dd>Once per battle, each stack survives a lethal hit with as many creatures as it had just before the blow.</dd>
+        <dt>Celestial Tome</dt><dd>Your hero can cast every High Neutral Magic spell.</dd>
+        <dt>Scrolls of Secret Magic</dt><dd>You gain one extra cast of Global Map spells per day.</dd>
+        <dt>Holy Sigil of Beelzebub</dt><dd>All remaining subskills of skills your hero already knows become active.</dd>
+    </dl>
+</details>
+
+<h2>A travelling outfit and a fighting outfit</h2>
+<p>You can now save equipment presets. Keep your movement artifacts on while crossing the map, then switch to your combat set with one click before you attack.</p>
+<p>Sort your backpack by hand or select several items to upgrade or turn into alchemical dust. The Pocket Dimension and Remote Foothold gain equipment slots.</p>
+<div class="story-pair">
+    <partial name="_UpdateStill" model='("pocket-dimension", "Equipment slots in the Personal Pocket Dimension.", 160, 919, 517)' />
+    <partial name="_UpdateStill" model='("random-map-lobby", "Map Richness settings in a four-player XL lobby.", 117, 919, 517)' />
+</div>
+
+<h3 id="hotseat">Random maps come to custom lobbies</h3>
+<p>Unfrozen CEO Denis Fedorov told <a href="https://www.gamesradar.com/games/strategy/theres-no-greater-honor-heroes-of-might-and-magic-olden-era-lead-on-the-strategy-rpgs-community-led-early-access-success/">GamesRadar+</a> that the team had underestimated the demand for playing together. You can now use the Advanced Random Map Generator online or in hotseat games on one PC. Pick allies, map size, symmetry and victory conditions.</p>
+<p>Want more towns? Raise the town slider and leave the others alone. The sliders govern the mix of objects, so pushing them all to maximum barely changes the total. You can also switch portals off.</p>
+
+<h2>The change we’ll feel on every map</h2>
+<p>The Talent rework will change more games than the dragons. A dragon needs a rare lair, a victory and 30,000 gold. Every hero who reaches level 8 has a decision to make.</p>
+<partial name="_UpdateStill" model='("level-up-talents", "Sage, Jack-of-All-Trades or Pioneer? A choice between spells, attributes and movement.", 258, 1536, 864)' />
+<p>Consider a Hive hero on rough ground. Pioneer removes the movement penalty. Swiftfoot adds 15 movement points. Either could get you to a mine a day earlier. Find both and Hive Guardian lets your hero fly. Even if you never get the second Talent, taking that mine a day early was worth it.</p>
+<p class="editorial-source"><a href="https://store.steampowered.com/news/app/3105440/view/689776572217951309">Full patch notes</a> · <a href="@Model.SourceUrl">Unfrozen’s announcement</a> · <a asp-page="/Article" asp-route-slug="@EditorialCatalog.SteamSlug">Olden Era in the Steam Winter Sale</a></p>

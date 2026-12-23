@@ -1,0 +1,37 @@
+@using HeroesWatch.Web.Reading
+@model EditorialArticle[]
+@if (Model.Length > 0)
+{
+    var initial = Model.Length >= 3 ? 1 : 0;
+    <section class="recent-stories" aria-label="Recent articles"
+             aria-roledescription="@(Model.Length > 1 ? "carousel" : null)" data-carousel>
+        <div class="carousel-heading">
+            <span class="recent-heading">Recent articles</span>
+        </div>
+        <div class="carousel-slides">
+            @for (var index = 0; index < Model.Length; index++)
+            {
+                var story = Model[index];
+                var slot = index == initial ? "center" : index < initial ? "top" : index == initial + 1 ? "bottom" : null;
+                var square = story.ImageWidth == story.ImageHeight;
+                <div class="carousel-slide" data-slide data-position="@slot" hidden="@(slot is null)">
+                    <a class="recent-link" asp-page="/Article" asp-route-slug="@story.Slug"
+                       aria-label="@story.Title" draggable="false">
+                        <img class="recent-image" src="@Url.Content("~" + (story.Thumbnail ?? story.Image))" asp-append-version="true"
+                             width="@(square ? 240 : 320)" height="@(square ? 240 : 180)" alt=""
+                             decoding="async" loading="@(slot is null ? "lazy" : null)" draggable="false">
+                        <span class="recent-copy">
+                            <span class="recent-label">@(story.Kicker ?? story.Category)</span>
+                            <strong class="recent-title" data-slide-title>@(story.ShortTitle ?? story.Title)</strong>
+                        </span>
+                    </a>
+                </div>
+            }
+        </div>
+        @if (Model.Length > 1)
+        {
+            <span class="sr-only" id="recent-help" hidden>Scroll or swipe vertically to browse. Use the arrow keys to move, Enter to read and Space to pause or resume rotation.</span>
+            <span class="sr-only" data-carousel-status role="status" aria-atomic="true"></span>
+        }
+    </section>
+}

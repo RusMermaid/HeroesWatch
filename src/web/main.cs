@@ -1,5 +1,6 @@
 using System.Net;
 using HeroesWatch.Web.Accounts;
+using HeroesWatch.Web.Reading;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
@@ -94,6 +95,7 @@ public static class Program
         app.UseAuthorization();
 
         app.MapGet("/healthz", () => Results.Text("Healthy", "text/plain")).ShortCircuit();
+        app.MapEditorialDiscovery();
         app.MapRazorPages();
     }
 }
