@@ -3,14 +3,15 @@
 <ul class="editorial-list">
     @foreach (var article in Model)
     {
+        var square = article.ImageWidth == article.ImageHeight;
         <li>
-            <article class="editorial-item">
+            <article class="editorial-item @(square ? "has-square-art" : null)">
                 <img class="editorial-thumb" src="@Url.Content("~" + (article.Thumbnail ?? article.Image))"
                      asp-append-version="true" alt=""
-                     width="240" height="135" loading="lazy" decoding="async">
+                     width="@(square ? 240 : 320)" height="@(square ? 240 : 180)" loading="lazy" decoding="async">
                 <div class="editorial-item-copy">
                     <p class="editorial-meta">
-                        <span>@article.Category</span>
+                        <span class="news-label">@(article.Kicker ?? article.Category)</span>
                         <span aria-hidden="true">·</span>
                         <partial name="_EditorialDate" model="article.PublishedOn" />
                     </p>

@@ -7,8 +7,22 @@
 }
 else
 {
-    <partial name="_EditorialFeature" model="Model.Articles[0]" />
-
+    var lead = Model.Articles[0];
+    <article class="editorial-feature lead-story">
+        <p class="editorial-meta">
+            <span class="news-label">@(lead.Kicker ?? lead.Category)</span>
+            <span aria-hidden="true">·</span>
+            <partial name="_EditorialDate" model="lead.PublishedOn" />
+        </p>
+        <a class="lead-story-link" asp-page="/Article" asp-route-slug="@lead.Slug" aria-label="@lead.Title">
+            <h1 class="editorial-title">@lead.Title</h1>
+            <figure class="editorial-media @(lead.ImageWidth == lead.ImageHeight ? "square-cover" : null)">
+                <partial name="_StoryArtwork" model="lead" />
+            </figure>
+            <p class="editorial-summary">@lead.Summary</p>
+            <span class="read-story">Read the full story <span aria-hidden="true">›</span></span>
+        </a>
+    </article>
     @if (Model.Articles.Count > 1)
     {
         <section class="editorial-feed" aria-label="More from Heroes Watch">

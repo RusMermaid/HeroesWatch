@@ -2,7 +2,6 @@
 @using HeroesWatch.Web.Reading
 @model EditorialArticle
 @{
-    var isHome = ViewContext.RouteData.Values["page"] as string == "/Index";
     var games = GameVersion.Supported.Where(game => Model.GameCodes.Contains(game.Code, StringComparer.OrdinalIgnoreCase));
 }
 
@@ -12,16 +11,7 @@
         <span aria-hidden="true">›</span>
         <a class="editorial-kicker" asp-page="/EditorialSection" asp-route-section="@Model.Category.ToLowerInvariant()">@Model.Category</a>
     </nav>
-    <h1 class="editorial-title">
-        @if (isHome)
-        {
-            <a asp-page="/Article" asp-route-slug="@Model.Slug">@Model.Title</a>
-        }
-        else
-        {
-            @Model.Title
-        }
-    </h1>
+    <h1 class="editorial-title">@Model.Title</h1>
     <p class="editorial-meta">
         <span>By Heroes Watch</span>
         <span aria-hidden="true">·</span>
@@ -33,44 +23,24 @@
         }
     </p>
 
-    @if (Model.Videos is { Count: > 0 } videos)
+    @if (Model.BodyPartial is { } story)
     {
-        var video = videos[0];
-        <partial name="_EditorialVideo" model="(video, video.Poster ?? Model.Image, Model.ImageAlt, true)" />
+        <div class="editorial-copy illustrated-story">
+            <partial name="@story" model="Model" />
+        </div>
+        <dialog class="story-viewer" aria-label="Article image">
+            <div class="viewer-toolbar">
+                <button type="button" data-viewer-step="-1" aria-label="Previous image">‹</button>
+                <span data-viewer-count aria-live="polite"></span>
+                <button type="button" data-viewer-step="1" aria-label="Next image">›</button>
+                <a href="@Url.Content("~" + Model.Image)" data-viewer-original>Full size</a>
+                <button type="button" data-viewer-close autofocus>Close</button>
+            </div>
+            <figure></figure>
+        </dialog>
     }
     else
     {
-        <figure class="editorial-media">
-            <img class="editorial-image" src="@Url.Content("~" + Model.Image)" asp-append-version="true" alt="@Model.ImageAlt"
-                 width="1280" height="720" fetchpriority="high" decoding="async">
-        </figure>
-    }
-
-    <div class="editorial-copy">
-        <p class="editorial-summary">@Model.Summary</p>
-        <div class="editorial-body">
-            @foreach (var paragraph in Model.Paragraphs)
-            {
-                <p>
-                    @paragraph.Text
-                    @if (paragraph.Link is { } link)
-                    {
-                        <a href="@link.Url">@link.Label</a>@paragraph.Continuation
-                    }
-                </p>
-            }
-        </div>
-        @if (!string.IsNullOrWhiteSpace(Model.SourceUrl) && !string.IsNullOrWhiteSpace(Model.SourceLabel))
-        {
-            <p class="editorial-source"><span>Source</span> <a href="@Model.SourceUrl">@Model.SourceLabel</a></p>
-        }
-    </div>
-
-    @if (Model.Videos is { Count: > 1 } allVideos)
-    {
-        @foreach (var video in allVideos.Skip(1))
-        {
-            <partial name="_EditorialVideo" model="(video, video.Poster, string.Empty, false)" />
-        }
+        <partial name="_EditorialReport" model="Model" />
     }
 </article>

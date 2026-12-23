@@ -1,0 +1,25 @@
+@using HeroesWatch.Web.Reading
+@model EditorialArticle
+@{
+    var steam = Model.Slug == EditorialCatalog.SteamSlug;
+}
+<div class="sale-intro">
+    <figure class="sale-art">
+        <a class="story-zoom" href="@Url.Content("~" + Model.Image)" aria-label="Open the full-size Winter Sale cover">
+            <partial name="_StoryArtwork" model="Model" />
+        </a>
+        <figcaption>Heroes Watch cover, adapted with AI from @(steam ? "Steam promotional art." : "GOG game and sale artwork.")</figcaption>
+    </figure>
+    <div>
+        <p class="editorial-summary">@Model.Summary</p>
+        @if (steam)
+        {
+            <p><a href="https://partner.steamgames.com/doc/marketing/upcoming_events/2026_winter_sale?l=english">Steam’s Winter Sale</a> ends on <strong><time datetime="2027-01-04T20:00:00+02:00">4 January 2027 at 20:00 EET</time></strong>.</p>
+        }
+        else
+        {
+            <p><a href="https://www.gog.com/pressroom/three-final-fantasy-adventures-arrive-on-gog-kickstarting-the-gog-winter-sale/">GOG’s Winter Sale</a> ends on <strong><time datetime="2027-01-03T10:00:00+02:00">3 January 2027 at 10:00 EET</time></strong>.</p>
+        }
+        <p class="sale-region">Euro prices checked on the Romanian store on 23 December. Prices and bundles vary by region.</p>
+    </div>
+</div>

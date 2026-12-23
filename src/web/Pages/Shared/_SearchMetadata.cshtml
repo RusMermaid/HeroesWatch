@@ -1,0 +1,38 @@
+@using HeroesWatch.Web.Reading
+@{
+    var publication = EditorialDiscovery.ForView(ViewContext.RouteData.Values["page"] as string, ViewData.Model);
+}
+@if (publication is null)
+{
+    <meta name="robots" content="noindex">
+}
+else
+{
+    <link rel="canonical" href="@publication.Url">
+    <meta name="description" content="@publication.Description">
+    <meta name="robots" content="max-image-preview:large">
+    <meta property="og:site_name" content="@EditorialDiscovery.SiteName">
+    <meta property="og:type" content="@(publication.Article is null ? "website" : "article")">
+    <meta property="og:title" content="@publication.Title">
+    <meta property="og:description" content="@publication.Description">
+    <meta property="og:url" content="@publication.Url">
+    <meta property="og:image" content="@publication.ImageUrl">
+    <meta property="og:image:alt" content="@publication.ImageAlt">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="@publication.Title">
+    <meta name="twitter:description" content="@publication.Description">
+    <meta name="twitter:image" content="@publication.ImageUrl">
+    <meta name="twitter:image:alt" content="@publication.ImageAlt">
+    @if (publication.Article is { } article)
+    {
+        <meta property="og:image:width" content="@article.ImageWidth">
+        <meta property="og:image:height" content="@article.ImageHeight">
+        <meta property="article:published_time" content="@publication.Published">
+        <meta property="article:section" content="@article.Category">
+    }
+    @if (publication.StructuredData() is { } data)
+    {
+        @* Skip the script tag helper so the JSON-LD media type keeps its literal plus sign. *@
+        <!script type="application/ld+json">@Json.Serialize(data)</!script>
+    }
+}

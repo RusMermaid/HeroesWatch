@@ -1,0 +1,20 @@
+@using System.Globalization
+@using HeroesWatch.Web.Reading
+@model (string Caption, IReadOnlyList<WinterOffer> Offers)
+<table class="reading-table price-table">
+    <caption class="sr-only">@Model.Caption</caption>
+    <thead>
+        <tr><th scope="col">Game or edition</th><th scope="col">Was</th><th scope="col">Off</th><th scope="col">Now</th></tr>
+    </thead>
+    <tbody>
+        @foreach (var offer in Model.Offers)
+        {
+            <tr>
+                <th scope="row"><a href="@offer.Url">@offer.Title</a></th>
+                <td>€@offer.Regular.ToString("0.00", CultureInfo.InvariantCulture)</td>
+                <td>@(offer.Discount)%</td>
+                <td>€@offer.Price.ToString("0.00", CultureInfo.InvariantCulture)</td>
+            </tr>
+        }
+    </tbody>
+</table>

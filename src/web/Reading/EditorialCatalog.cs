@@ -20,7 +20,14 @@ public sealed record EditorialArticle(
     string SourceLabel,
     string SourceUrl,
     IReadOnlyList<EditorialVideo>? Videos = null,
-    string? Thumbnail = null);
+    string? Thumbnail = null,
+    string? ShortTitle = null,
+    string? Kicker = null,
+    string? BodyPartial = null,
+    int ImageWidth = 1280,
+    int ImageHeight = 720,
+    string? SmallImage = null,
+    string? SearchDescription = null);
 
 public static partial class EditorialCatalog
 {
