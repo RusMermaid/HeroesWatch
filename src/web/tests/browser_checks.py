@@ -573,6 +573,7 @@ def check_story_zoom(page, article, keyboard):
     expect(dialog).to_be_visible()
     expect(dialog).to_have_accessible_name(re.compile(r"\S"))
     assert dialog.evaluate("box => box.contains(document.activeElement)"), "The zoom dialog should receive focus"
+    expect(dialog.locator("img")).to_have_attribute("src", target)
     assert dialog.locator("img").evaluate("""async img => {
         await img.decode();
         return img.currentSrc;

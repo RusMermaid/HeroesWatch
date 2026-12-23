@@ -1,11 +1,12 @@
 @using HeroesWatch.Web.Reading
+@inject Microsoft.AspNetCore.Mvc.ViewFeatures.IFileVersionProvider Versions
 @model EditorialArticle
 @{
     var video = Model.Videos![0];
 }
 <p class="editorial-summary">@Model.Summary</p>
 <figure class="story-figure">
-    <a class="story-zoom" href="@Url.Content("~" + Model.Image)" aria-label="Open the full dragon line-up">
+    <a class="story-zoom" href="@Versions.AddFileVersionToPath(Context.Request.PathBase, Url.Content("~" + Model.Image))" aria-label="Open the full dragon line-up">
         <partial name="_StoryArtwork" model="Model" />
     </a>
     <figcaption>Fata Morgana, the Temporal Dragon, the Mystic Dragon and the Frost Dragon.

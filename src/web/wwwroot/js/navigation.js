@@ -311,8 +311,17 @@ if (viewer && typeof viewer.showModal === "function") {
         figure.style.setProperty("--picture-ratio", String(width / height));
         const image = new Image(width, height);
         image.alt = thumb.alt;
-        image.src = original.href = link.href;
+        original.href = link.href;
+        image.src = thumb.currentSrc || thumb.src;
         figure.replaceChildren(image);
+        if (image.src !== link.href) {
+            // Show the cached article picture throughout the zoom, including on slow connections.
+            const full = new Image();
+            full.src = link.href;
+            full.decode().then(() => {
+                if (image.isConnected) image.src = full.src;
+            }).catch(() => { /* Keep the preview and the direct full-size link. */ });
+        }
         if (viewer.open && motionAllowed.matches && image.animate) {
             image.animate([{ transform: `translateX(${step * 16}px)`, opacity: .8 }, { transform: "none", opacity: 1 }],
                 { duration: 210, easing: "ease-out" });
