@@ -87,6 +87,12 @@ Xray already owns public port 443 for VPN traffic. Do not replace that listener 
 
 Nginx serves HTTP-01 certificate challenges from `/var/lib/heroeswatch-acme` on public port 80. The existing acme.sh IP-certificate renewal uses this webroot. Preserve its short-lived certificate profile, renewal schedule and reload hook.
 
+## Search verification
+
+The apex nginx host serves Google Search Console verification files and IndexNow text keys from `/var/lib/heroeswatch-search/`. Keep the directory root-owned with mode 0755, outside the release directories and member store. Use only a confirmed owner's unmodified Google verification file or the plain text public IndexNow key. Install files as root with mode 0644. Nothing else belongs in this directory.
+
+Google filenames start with `google` and end with 16 lowercase hex characters and `.html`. IndexNow filenames contain a 32-character lowercase hexadecimal key and `.txt`. Verify the exact response body and HTTP 200 on the public apex without redirects. Keep the appropriate verification file present when the website is upgraded. Do not copy deployment credentials into the source tree or the public directory.
+
 ## Verify and maintain
 
 ```sh
